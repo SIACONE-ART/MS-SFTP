@@ -2,7 +2,7 @@
 
 ## 自動發布
 
-將變更推到 main，GitHub Actions 會先執行安全回歸及依賴檢查，再產生三個 Windows 安裝程式。版本取自 MS-SFTP.csproj 的 Version，例如 1.4.4.0 對應 tag v1.4.4.0。
+將變更推到 main，GitHub Actions 會先執行安全回歸及依賴檢查，再產生三個 Windows 安裝程式。自 1.9.0.0 起，x64 建置檢查也須先通過 Go QUIC Helper 測試。版本取自 MS-SFTP.csproj 的 Version，例如 1.4.4.0 對應 tag v1.4.4.0。
 
 - 發布成功後，GitHub Releases 會有 x64、x86、ARM64 的 Setup.exe 與 SHA256SUMS.txt。
 - 已有同名 Release 時會跳過。若只有同名 tag 且指向其他 commit，流程會停止並要求更新版本。

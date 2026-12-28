@@ -58,7 +58,7 @@ internal sealed partial class MainForm : GlassForm
         windowSnap=new WindowSnapManager(()=>nativeExportInProgress||closing,
             f=>{if(ReferenceEquals(f,this))autoFitConsole=false;});
         windowSnap.Attach(this);
-        Text = "MS SFTP · Multi-Stream SFTP Client v1.8.3.2";
+        Text = "MS SFTP · Multi-Stream SFTP Client v1.9.0.0";
         Icon = AppIcon;
         Width = 940; Height = 285; MinimumSize = new Size(530, 220); StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(view);ActiveControl=view;
@@ -381,7 +381,7 @@ internal sealed partial class MainForm : GlassForm
             var action = Str(e,"action");
             if(!AllowedAction(id,action)){Log(I18n.F("已拒絕未授權的介面操作：{0}",id),"warn");return;}
             if(e.TryGetProperty("paths",out var requested)&& (requested.ValueKind!=JsonValueKind.Array||requested.GetArrayLength()>4096))throw new IOException(I18n.T("選取檔案數超過安全限制。"));
-            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.8.3.2 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
+            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.9.0.0 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
             if(exitRequested)return;
             if(nativeExportInProgress){
                 if(action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));
@@ -651,7 +651,7 @@ internal sealed partial class MainForm : GlassForm
         SetBusy(true); RemoteConnection? candidate=null;
         try {
         if(p.Protocol is "ftp" or "http") if(MessageBox.Show(this,I18n.T("此協定不加密傳輸，帳密及檔案可能被讀取。仍要連線？"),I18n.T("未加密連線"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-        candidate=await Task.Run(()=>RemoteConnection.Create(p));var result=await Task.Run(()=>candidate.List("/"));CheckPaneBudget(result.Entries);alternate=candidate;candidate=null;SetRemote(result);SaveLogin(p,remember);Send("clearPassword",new{});Log(I18n.F("已連線：{0} · {1}", p.Protocol, p.Host),"ok");if(alternate is MtsgRemote mtsg)Log(mtsg.Backend);}
+        candidate=await Task.Run(()=>RemoteConnection.Create(p));var result=await Task.Run(()=>candidate.List("/"));CheckPaneBudget(result.Entries);alternate=candidate;candidate=null;SetRemote(result);SaveLogin(p,remember);Send("clearPassword",new{});Log(I18n.F("已連線：{0} · {1}", p.Protocol, p.Host),"ok");if(alternate is MtsgRemote mtsg){Log(mtsg.Backend);Log(mtsg.UploadMode);Log(mtsg.DownloadMode);}}
         finally {candidate?.Dispose();SetBusy(false);}
     }
     async Task NavigateRemote(string path)
@@ -677,7 +677,7 @@ internal sealed partial class MainForm : GlassForm
     async Task TransferFolders(List<Entry> entries,bool up,bool move,string? sourceBase=null,string? localBaseOverride=null)
     {
         var s=settings;var other=alternate;if(s==null&&other==null)return;
-        if(other is MtsgRemote)throw new IOException("MTSG v1 supports individual files only.");
+        if(other is MtsgRemote)throw new IOException("MTSG supports individual files only.");
         if(move){SetBusy(true);try{if(MessageBox.Show(this,I18n.T("資料夾只支援複製，保留所有來源。繼續？"),I18n.T("安全移動確認"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;}finally{SetBusy(false);}}
         string lb=localBaseOverride??sourceBase??localDir,rb=remoteDir;
         if(up&&entries.Any(e=>IsExportCachePath(e.Path)))throw new IOException(I18n.T("資料夾含有不安全的名稱、連結或特殊檔案，已停止。"));
@@ -718,7 +718,7 @@ internal sealed partial class MainForm : GlassForm
             opt=opt with {Verify=true,ServerHash=false,AutoHash=false};
             Log(I18n.T("雙端點傳輸已自動啟用完整 SHA-256 驗證。"),"warn");
         }
-        if(!jobs.Any(j=>j.FolderBatch))Log(I18n.F("{0} · {1}佇列：{2} 個檔案，{3} 條 worker / 每檔。", I18n.T(move?"移動（強制 SHA-256）":"複製"), I18n.T(up?"上傳":"下載"), jobs.Count, (s!=null?(up?opt.Up:opt.Down):1)));
+        if(!jobs.Any(j=>j.FolderBatch))Log(I18n.F("{0} · {1}佇列：{2} 個檔案，{3} 條 worker / 每檔。", I18n.T(move?"移動（強制 SHA-256）":"複製"), I18n.T(up?"上傳":"下載"), jobs.Count, (s!=null?(up?opt.Up:opt.Down):other is MtsgRemote mtsg?(up?mtsg.UploadWorkers(opt.Up):mtsg.DownloadWorkers(opt.Down)):1)));
         try
         {
             for (int i=0;i<jobs.Count;i++)
@@ -732,7 +732,7 @@ internal sealed partial class MainForm : GlassForm
                         i+=count-1;continue;
                     }
                 }
-                var st=new TransferState(job.Directory?1:s!=null?(up?opt.Up:opt.Down):1,up);
+                var st=new TransferState(job.Directory?1:s!=null?(up?opt.Up:opt.Down):other is MtsgRemote mt?(up?mt.UploadWorkers(opt.Up):mt.DownloadWorkers(opt.Down)):1,up);
                 st.AllowControls=s!=null&&!job.Directory&&job.Packed==null;st.AllowSkip=st.AllowControls&&s?.Multi==false&&!move&&!export&&!opt.Resume; transfer=st; previous=new long[st.Workers.Length]; Array.Clear(previousPath); lastStates=new string[st.Workers.Length]; lastTick=Stopwatch.GetTimestamp(); lastPhase="";
                 Send("job",new { index=i+1,count=jobs.Count,name=Path.GetFileName(job.Local),up });
                 Log($"[{i+1}/{jobs.Count}] {(up?"↑":"↓")} {job.Local} ↔ {job.Remote}");

@@ -1,3 +1,12 @@
+## 1.9.0.0 — MTSG v2 bidirectional segmented transfers
+
+- Negotiate MTSG v2 capabilities over pinned HTTP/3; retain v1 interoperability, MTSG1 approval pairing, and Windows Go QUIC helper support.
+- Add bidirectional segmented transfers for compatible direct storage servers, up to 32 GiB per file subject to server and local budgets, normally 8 MiB per part and up to eight independently scheduled workers.
+- Require SHA-256 for each part and the full file. Download receipts pin the server-side file identity and digest so no second network readback is required; preserve MOTW and handle-based no-overwrite local commit.
+- Retry a transient failed part once within the same session; query uncertain upload commits instead of blindly replaying them. Release download sessions and clean known uncommitted staging data without removing originals.
+- Preserve bounded v1 Range support in the Go helper and live interoperability tests. The v1 transfer limit remains 1 GiB; v2 relay, persistent resume, reusable helper connections and multipath remain future work.
+- Add v2 capability, receipt, retry, source-change, digest and safe-commit regression tests. Run the helper's Go tests before the x64 publish check. Windows real-device interoperability was reported successful by the project owner; release CI must still pass.
+
 ## 1.8.3.2 — Maintenance update
 
 - Hide the disabled SMB option from the protocol menu while preserving saved profile recognition.

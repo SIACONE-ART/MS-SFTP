@@ -1,5 +1,8 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using System.Security.Cryptography;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -7,7 +10,7 @@ using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using MsSftp;
 
-internal static class Program
+internal static partial class Program
 {
     static int failed, passed;
     static string root = "";
@@ -22,6 +25,11 @@ internal static class Program
             ResumeCrashChild(args[1]);
             return 0;
         }
+        if (args is ["--mtsg-live", var mode])
+        {
+            try { TestMtsgLive(mode).GetAwaiter().GetResult(); return 0; }
+            catch (Exception error) { Console.Error.WriteLine(error.GetType().Name + ": " + error.Message); return 1; }
+        }
         int seed=args.Length==0?9471:int.Parse(args[0]);
         root=Path.Combine(Path.GetTempPath(),"MS-SFTP-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         Console.WriteLine($"Seed={seed}; runtime={Environment.Version}; scratch={root}");
@@ -31,6 +39,8 @@ internal static class Program
             Test("bridge permission matrix",Bridge);
             Test("MTSG pairing contract",PairingContract);
             Test("MTSG portable names, listing and certificate pin",MtsgPolicy);
+            Test("MTSG v2 capabilities, receipts and upload recovery",MtsgV2);
+            Test("MTSG v2 downloads, source identity and safe commit",MtsgDownloadV2);
             Test("cancellation operation identity",CancellationIdentity);
             Test("window snap layout and minimum sizes",WindowSnapping);
             Test("tray close and cooperative exit policy",TrayPolicy);
@@ -120,6 +130,192 @@ internal static class Program
             using var doc=System.Text.Json.JsonDocument.Parse(bad);
             Reject<FormatException>(()=>pair.Approved(doc.RootElement));
         }
+    }
+    sealed class MtsgV2Fixture:HttpMessageHandler
+    {
+        const string Id="0123456789abcdef0123456789abcdef";
+        readonly string mode;
+        string name="",sha="";long size;int partSize;
+        bool committed;
+        readonly System.Collections.Concurrent.ConcurrentDictionary<int,byte[]> received=new();
+        int active,peak;
+        internal int Creates,Parts,Commits,Deletes,V1Puts;
+        internal int Peak=>Volatile.Read(ref peak);
+        internal MtsgV2Fixture(string mode)=>this.mode=mode;
+        HttpResponseMessage Reply(HttpStatusCode status,string? json=null,string? digest=null)
+        {
+            var response=new HttpResponseMessage(status){Version=HttpVersion.Version30,Content=new ByteArrayContent(json==null?[]:Encoding.UTF8.GetBytes(json))};
+            if(digest!=null)response.Headers.Add("X-Content-SHA256",digest);
+            return response;
+        }
+        string Receipt()=>JsonSerializer.Serialize(new {id=Id,name,size,partSize,sha256=sha,state=committed?"committed":"open",completed=received.Keys.OrderBy(x=>x).ToArray()});
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
+        {
+            Check(request.Version==HttpVersion.Version30&&request.VersionPolicy==HttpVersionPolicy.RequestVersionExact,"v2 requires HTTP/3");
+            Check(request.Headers.Authorization?.Scheme=="Bearer","v2 data token");
+            string route=request.RequestUri!.AbsolutePath,method=request.Method.Method;
+            if(route=="/v2/capabilities"){
+                if(mode=="legacy")return Reply(HttpStatusCode.NotFound);
+                if(mode=="denied")return Reply(HttpStatusCode.Forbidden);
+                return Reply(HttpStatusCode.OK,JsonSerializer.Serialize(new {version=2,chunkedUpload=true,maxFileSize=32L<<30,minPartSize=1<<20,maxPartSize=mode=="parallel"?1<<20:16<<20,maxConcurrentRequests=32}));
+            }
+            if(route=="/v2/uploads"&&method=="POST"){
+                Creates++;
+                using var doc=JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(ct));var v=doc.RootElement;
+                name=v.GetProperty("name").GetString()!;size=v.GetProperty("size").GetInt64();partSize=v.GetProperty("partSize").GetInt32();sha=v.GetProperty("sha256").GetString()!;
+                return Reply(HttpStatusCode.Created,Receipt());
+            }
+            if(route.StartsWith("/v2/uploads/"+Id+"/parts/",StringComparison.Ordinal)&&method=="PUT"){
+                int index=int.Parse(route.Split('/').Last()),attempt=Interlocked.Increment(ref Parts);
+                var data=await request.Content!.ReadAsByteArrayAsync(ct);
+                var digest=Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+                Check(data.LongLength==Math.Min(partSize,size-(long)index*partSize)&&request.Headers.GetValues("X-Content-SHA256").Single()==digest,"exact part length and digest");
+                if(mode=="badpart")return Reply(HttpStatusCode.NoContent,digest:new string('0',64));
+                received[index]=data;
+                if(mode=="retry"&&attempt==1)throw new HttpRequestException("lost part response");
+                if(mode=="parallel"){
+                    int current=Interlocked.Increment(ref active);
+                    int old;do{old=Volatile.Read(ref peak);if(old>=current)break;}while(Interlocked.CompareExchange(ref peak,current,old)!=old);
+                    try{await Task.Delay(100,ct);}finally{Interlocked.Decrement(ref active);}
+                }
+                return Reply(HttpStatusCode.NoContent,digest:digest);
+            }
+            if(route=="/v2/uploads/"+Id+"/commit"&&method=="POST"){
+                Commits++;
+                Check(received.Count==(size+partSize-1)/partSize,"parts before commit");
+                using var whole=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                foreach(var data in received.OrderBy(x=>x.Key))whole.AppendData(data.Value);
+                Check(Convert.ToHexString(whole.GetHashAndReset()).ToLowerInvariant()==sha,"whole source digest");
+                committed=true;
+                if(mode=="lostcommit")throw new HttpRequestException("lost commit response");
+                return Reply(HttpStatusCode.Created,Receipt(),sha);
+            }
+            if(route=="/v2/uploads/"+Id&&method=="GET")return Reply(HttpStatusCode.OK,Receipt());
+            if(route=="/v2/uploads/"+Id&&method=="DELETE"){Deletes++;return Reply(HttpStatusCode.NoContent);}
+            if(route=="/v1/files/test.bin"&&method=="PUT"){
+                V1Puts++;var bytes=await request.Content!.ReadAsByteArrayAsync(ct);
+                return Reply(HttpStatusCode.Created,digest:Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+            }
+            throw new IOException("Unexpected fixture request: "+method+" "+route);
+        }
+    }
+    static void MtsgV2()
+    {
+        var caps=MtsgUploadCapabilities.Parse(Encoding.UTF8.GetBytes("""{"version":2,"chunkedUpload":true,"maxFileSize":34359738368,"minPartSize":1048576,"maxPartSize":16777216,"maxConcurrentRequests":32}"""));
+        Check(caps.Maximum==32L<<30&&caps.PartSize==8<<20&&caps.Workers==8,"bounded advertised limits");
+        Reject<IOException>(()=>MtsgUploadCapabilities.Parse(Encoding.UTF8.GetBytes("""{"version":2,"version":2}""")));
+        Reject<IOException>(()=>MtsgUploadCapabilities.Parse(Encoding.UTF8.GetBytes("""{"version":2,"chunkedUpload":true,"maxFileSize":34359738368,"minPartSize":0,"maxPartSize":16777216,"maxConcurrentRequests":32}""")));
+        var large=new MtsgUploadSpec("large.bin",(5L<<30)+17,8<<20,new string('a',64));
+        Check(large.Count==641&&large.Offset(640)==5L<<30&&large.Length(640)==17,"64-bit part math");
+        Reject<ArgumentOutOfRangeException>(()=>large.Length(641));
+        var sample=new MtsgUploadSpec("test.bin",1,8<<20,new string('a',64));
+        Reject<IOException>(()=>sample.ParseReceipt(Encoding.UTF8.GetBytes("""{"id":"../../bad"}""")));
+        var wrongReceipt=JsonSerializer.SerializeToUtf8Bytes(new {id=new string('a',32),name="test.bin",size=1,partSize=8<<20,sha256=new string('a',64),state="committed",completed=Array.Empty<int>()});
+        Reject<IOException>(()=>sample.ParseReceipt(wrongReceipt));
+        string file=Path.Combine(root,"mtsg-v2.bin");File.WriteAllBytes(file,[1,2,3,4,5]);
+        foreach(string mode in new[]{"normal","legacy","denied","retry","lostcommit","badpart","empty"}){
+            if(mode=="empty")File.WriteAllBytes(file,[]);
+            var handler=new MtsgV2Fixture(mode);
+            using var remote=new MtsgRemote(new LoginProfile("mtsg","example.invalid",443,new string('a',64),new string('b',64),""),handler);
+            var state=new TransferState(8,true);
+            if(mode=="badpart"||mode=="denied"){
+                Reject<IOException>(()=>remote.Transfer(file,"/test.bin",true,false,state,CancellationToken.None));
+                Check(handler.Commits==0&&handler.V1Puts==0&&handler.Deletes==(mode=="badpart"?1:0),"failure must not commit or fall back");
+                continue;
+            }
+            remote.Transfer(file,"/test.bin",true,false,state,CancellationToken.None);
+            Check(state.Phase.Phase==TransferPhase.Completed&&state.Completed==new FileInfo(file).Length,"confirmed transfer progress");
+            Check(handler.V1Puts==(mode=="legacy"?1:0)&&handler.Creates==(mode=="legacy"?0:1),"only explicit 404 falls back");
+            Check(handler.Commits==(mode=="legacy"?0:1),"commit exactly once");
+            Check(handler.Parts==(mode=="retry"?2:mode is "legacy" or "empty"?0:1),"part retries bounded");
+            Check(state.RetryAttempts==(mode=="retry"?1:0),"retry accounting");
+        }
+        Check(File.Exists(file),"source preserved");
+        string budgetDir=Path.Combine(root,"mtsg-v2-test-budget");Directory.CreateDirectory(budgetDir);
+        File.WriteAllText(Path.Combine(budgetDir,"transfer-limits.json"),"""{"MinimumFreeBytes":0,"MaximumFileBytes":4194304}""");
+        try{
+            TransferBudget.Load(budgetDir);
+            byte[] data=new byte[(2<<20)+17];new Random(42).NextBytes(data);File.WriteAllBytes(file,data);
+            var handler=new MtsgV2Fixture("parallel");
+            using var remote=new MtsgRemote(new LoginProfile("mtsg","example.invalid",443,new string('a',64),new string('b',64),""),handler);
+            var state=new TransferState(3,true);
+            remote.Transfer(file,"/test.bin",true,false,state,CancellationToken.None);
+            Check(handler.Parts==3&&handler.Commits==1&&state.Completed==data.LongLength,"parallel odd-sized file completed");
+            Check(state.Workers.Count(w=>w.WireBytes>0)>=2,"multiple workers used");
+        }finally{TransferBudget.Load(root);}
+    }
+    sealed class MtsgDownloadFixture(byte[] data,string mode,int chunk=1<<20):HttpMessageHandler
+    {
+        const string Id="0123456789abcdef0123456789abcdef";
+        internal int Creates,Parts,Receipts,Deletes;
+        string Digest(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        HttpResponseMessage Reply(HttpStatusCode code,byte[] body,string? hash=null)
+        {
+            var r=new HttpResponseMessage(code){Version=HttpVersion.Version30,Content=new ByteArrayContent(body)};
+            if(hash!=null)r.Headers.Add("X-Content-SHA256",hash);return r;
+        }
+        byte[] Receipt(bool changed=false)=>JsonSerializer.SerializeToUtf8Bytes(new {id=Id,name="file.bin",size=(long)data.Length,partSize=chunk,
+            sha256=mode=="wholebad"||changed?new string('0',64):Digest(data),state="open"});
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
+        {
+            Check(request.Version==HttpVersion.Version30&&request.VersionPolicy==HttpVersionPolicy.RequestVersionExact,"download HTTP/3 exact");
+            Check(request.Headers.Authorization?.Scheme=="Bearer","download token");
+            string path=request.RequestUri!.AbsolutePath,method=request.Method.Method;
+            HttpResponseMessage r;
+            if(path=="/v2/capabilities")
+                r=Reply(HttpStatusCode.OK,JsonSerializer.SerializeToUtf8Bytes(new {version=2,chunkedUpload=false,chunkedDownload=true,maxFileSize=32L<<30,minPartSize=chunk,maxPartSize=chunk,maxConcurrentRequests=32,maxDownloadConcurrentRequests=8}));
+            else if(path=="/v2/downloads"&&method=="POST"){
+                Creates++;r=Reply(HttpStatusCode.Created,Receipt());
+            }else if(path.StartsWith("/v2/downloads/"+Id+"/parts/",StringComparison.Ordinal)&&method=="GET"){
+                int index=int.Parse(path.Split('/').Last());int attempt=Interlocked.Increment(ref Parts);
+                if(mode=="retry"&&attempt==1)throw new HttpRequestException("temporary response loss");
+                byte[] part=data.AsSpan(index*chunk,Math.Min(chunk,data.Length-index*chunk)).ToArray();
+                r=Reply(HttpStatusCode.OK,part,mode=="partbad"?new string('0',64):Digest(part));
+            }else if(path=="/v2/downloads/"+Id&&method=="GET"){
+                Receipts++;r=Reply(HttpStatusCode.OK,Receipt(mode=="changed"));
+            }else if(path=="/v2/downloads/"+Id&&method=="DELETE"){
+                Deletes++;r=Reply(HttpStatusCode.NoContent,[]);
+            }else throw new IOException("Unexpected download fixture request: "+method+" "+path);
+            return Task.FromResult(r);
+        }
+    }
+    static void MtsgDownloadV2()
+    {
+        var caps=new MtsgUploadCapabilities(false,32L<<30,8<<20,8,true,8);
+        byte[] large=JsonSerializer.SerializeToUtf8Bytes(new {id=new string('a',32),name="large.bin",size=(5L<<30)+17,partSize=8<<20,sha256=new string('b',64),state="open"});
+        var receipt=MtsgDownloadReceipt.Parse(large,"large.bin",caps);
+        Check(receipt.Count==641&&receipt.Offset(640)==5L<<30&&receipt.Length(640)==17,"download 64-bit part math");
+        Reject<IOException>(()=>MtsgDownloadReceipt.Parse(large,"other.bin",caps));
+        foreach(string mode in new[]{"normal","retry","partbad","wholebad","changed","empty","collision"}){
+            byte[] data=mode=="empty"?[]:[1,2,3,4,5];
+            var fixture=new MtsgDownloadFixture(data,mode);
+            using var remote=new MtsgRemote(new LoginProfile("mtsg","example.invalid",443,new string('a',64),new string('b',64),""),fixture);
+            string dest=Path.Combine(root,"mtsg-down-"+mode+".bin");
+            var state=new TransferState(3);
+            if(mode=="collision")File.WriteAllBytes(dest,[99]);
+            if(mode is "partbad" or "wholebad" or "changed" or "collision"){
+                Reject<IOException>(()=>remote.Transfer(dest,"/file.bin",false,false,state,CancellationToken.None));
+                Check(mode=="collision"?File.ReadAllBytes(dest).SequenceEqual(new byte[]{99}):!File.Exists(dest),"failed download must not publish or overwrite");
+                Check(fixture.Deletes==(mode=="collision"?0:1),"failed session released");
+                continue;
+            }
+            remote.Transfer(dest,"/file.bin",false,false,state,CancellationToken.None);
+            Check(File.ReadAllBytes(dest).SequenceEqual(data)&&state.Phase.Phase==TransferPhase.Completed,"download contents");
+            SecurityHardening.RequireInternetZone(dest);
+            Check(fixture.Deletes==1&&fixture.Receipts>=1&&state.RetryAttempts==(mode=="retry"?1:0),"session release and retry accounting");
+        }
+        string budget=Path.Combine(root,"mtsg-download-test-budget");Directory.CreateDirectory(budget);
+        File.WriteAllText(Path.Combine(budget,"transfer-limits.json"),"""{"MinimumFreeBytes":0,"MaximumFileBytes":4194304}""");
+        try{
+            TransferBudget.Load(budget);
+            byte[] data=new byte[(2<<20)+17];new Random(42).NextBytes(data);
+            var fixture=new MtsgDownloadFixture(data,"parallel");
+            using var remote=new MtsgRemote(new LoginProfile("mtsg","example.invalid",443,new string('a',64),new string('b',64),""),fixture);
+            string dest=Path.Combine(root,"mtsg-down-parallel.bin");
+            var state=new TransferState(3);
+            remote.Transfer(dest,"/file.bin",false,false,state,CancellationToken.None);
+            Check(fixture.Parts==3&&state.Completed==data.LongLength&&File.ReadAllBytes(dest).SequenceEqual(data),"odd-sized parallel download");
+        }finally{TransferBudget.Load(root);}
     }
     static void MtsgPolicy()
     {
@@ -721,7 +917,7 @@ internal static class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.8.3.2 已啟動").Contains("1.8.3.2"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.9.0.0 已啟動").Contains("1.9.0.0"),locale); }
         I18n.Set(root,"zh-TW");
     }
     static void SavedProfiles()

@@ -363,10 +363,17 @@ console.log("PASS MTSG QUIC protocol selector and credential fields");
 const mtsgNodes=Object.fromEntries(['protocol','userLabel','user','secondaryGroup','proxyGroup','secondaryFields','rootLabel','remoteRoot','protocolHint','passwordLabel','keyAuth','keyFields','keyPathLabel','chooseKey','keyPath'].map(id=>[id,{value:'',checked:false,hidden:false,disabled:false,textContent:'',placeholder:''}]));
 const mtsgCtx=vm.createContext({assert,$:id=>mtsgNodes[id],state:{busy:false,connected:false},t:k=>k,proxyUI:()=>{}});
 vm.runInContext(extract('function keyUI(){','function resetPair()')+`
-$('protocol').value='mtsg';protocolUI();assert.equal($('userLabel').textContent,'TLS SHA-256 Fingerprint');assert.equal($('passwordLabel').textContent,'Data Token');assert.equal($('proxyGroup').hidden,true);assert.equal($('rootLabel').hidden,true);
+$('protocol').value='mtsg';protocolUI();assert.equal($('userLabel').textContent,'TLS SHA-256 Fingerprint');assert.equal($('passwordLabel').textContent,'Data Token');assert.equal($('proxyGroup').hidden,true);assert.equal($('rootLabel').hidden,true);assert.ok($('protocolHint').textContent.includes('v1 / v2'));
 $('protocol').value='sftp';protocolUI();assert.equal($('userLabel').textContent,'Username');assert.equal($('secondaryGroup').hidden,false);
 `,mtsgCtx);
-console.log('PASS MTSG protocol field switching');
+vm.runInContext(extract('function parallelOptionEnabled(','function update(){')+`
+assert.equal(parallelOptionEnabled('mtsg','up'),true);
+assert.equal(parallelOptionEnabled('mtsg','down'),true);
+assert.equal(parallelOptionEnabled('mtsg','chunk'),false);
+assert.equal(parallelOptionEnabled('ftp','up'),false);
+assert.equal(parallelOptionEnabled('sftp','chunk'),true);
+`,mtsgCtx);
+console.log('PASS MTSG protocol field switching and transfer worker settings');
 
 const pairNodes=Object.fromEntries(['protocol','pairMode','pairModeLabel','pairRow','loginFields','remember','pairCode','pairStart','pairCancel','notice','savedProfile'].map(id=>[id,{parentElement:{},focus(){}}]));
 const pairCtx=vm.createContext({assert,$:id=>pairNodes[id],state:{},messages:[],t:k=>k,clearSavedPassword:()=>{}});

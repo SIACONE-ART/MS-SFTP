@@ -1,4 +1,6 @@
-# MTSG QUIC（初期相容性預覽）
+# MTSG QUIC（1.8.3 歷史文件）
+
+新版請見 [MTSG 1.9 使用指南](MTSG-1.9.md)。以下保留 1.8.3 時期的行為。
 
 MS-SFTP 1.8.3.2 對接 MTSG v0.1.2 的 v1 HTTP API。兩個獨立專案，不是 SFTP over QUIC。以使用者指定的 UDP 服務端口建立 HTTP/3，TLS 1.3，無 TCP 降級。
 

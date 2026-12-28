@@ -12,7 +12,7 @@ using Entry = MsSftp.MainForm.Entry;
 
 namespace MsSftp;
 
-// MTSG v1 data API, not SSH/SFTP. A selected QUIC endpoint never falls back to TCP.
+// MTSG v1 data API and negotiated v2 transfers. Data never falls back to TCP.
 internal sealed class MtsgRemote : RemoteConnection
 {
     internal const long MaximumFile = 1L << 30;
@@ -21,6 +21,11 @@ internal sealed class MtsgRemote : RemoteConnection
     readonly Uri origin;
     readonly string token;
     internal string Backend {get;}="Native QUIC / HTTP/3";
+    MtsgUploadCapabilities? uploadCapabilities;
+    internal int UploadWorkers(int desired)=>uploadCapabilities is {Writable:true} caps?Math.Clamp(desired,1,caps.Workers):1;
+    internal int DownloadWorkers(int desired)=>uploadCapabilities is {Downloadable:true} caps?Math.Clamp(desired,1,caps.DownloadWorkers):1;
+    internal string DownloadMode=>uploadCapabilities is {Downloadable:true} caps?$"MTSG v2 · up to {caps.Maximum/1073741824.0:0.##} GiB / download":"MTSG v1 · 1 GiB / download";
+    internal string UploadMode=>uploadCapabilities is {Writable:true} caps?$"MTSG v2 · up to {caps.Maximum/1073741824.0:0.##} GiB / upload":uploadCapabilities!=null?"MTSG v2 · read-only":"MTSG v1 · 1 GiB / file";
     static readonly Regex NamePattern = new(@"\A[a-zA-Z0-9][a-zA-Z0-9._ -]{0,119}\z", RegexOptions.CultureInvariant);
     internal static bool ValidName(string name) => NamePattern.IsMatch(name) &&
         !name.EndsWith('.') && !name.EndsWith(' ') && MainForm.SafeWindowsName(name) && !Regex.IsMatch(name.Split('.')[0].TrimEnd(),@"\A(?:COM|LPT)[0-9]\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
@@ -41,7 +46,7 @@ internal sealed class MtsgRemote : RemoteConnection
         return utc>=copy.NotBefore.ToUniversalTime() && utc<=copy.NotAfter.ToUniversalTime() &&
             CryptographicOperations.FixedTimeEquals(SHA256.HashData(copy.RawData),pin);
     }
-    internal MtsgRemote(LoginProfile p):base(p)
+    internal MtsgRemote(LoginProfile p,HttpMessageHandler? fixture=null,bool forceHelper=false):base(p)
     {
         if(p.Proxy!=null || p.Root.Length!=0 || p.SecondaryHost.Length!=0 || p.KeyPath.Length!=0)
             throw new ArgumentException("MTSG supports a direct HTTPS origin only.");
@@ -52,7 +57,8 @@ internal sealed class MtsgRemote : RemoteConnection
             throw new ArgumentException("Invalid MTSG host or port.");
         origin=new UriBuilder("https",host.Trim('[',']'),p.Port).Uri;
         token=p.Password;
-        if(!OperatingSystem.IsWindowsVersionAtLeast(10,0,20348)||!QuicConnection.IsSupported){
+        if(fixture!=null){client=new HttpClient(fixture){Timeout=Timeout.InfiniteTimeSpan};return;}
+        if(forceHelper||!OperatingSystem.IsWindowsVersionAtLeast(10,0,20348)||!QuicConnection.IsSupported){
             if(!File.Exists(MtsgQuicBridge.Executable))throw new PlatformNotSupportedException("MTSG QUIC helper is missing. Build or install MS-SFTP-MTSG-QUIC.exe next to MS-SFTP.exe. Other protocols remain available.");
             Backend="Go QUIC / HTTP/3";
             client=new HttpClient(new MtsgQuicBridge(pin)){Timeout=Timeout.InfiniteTimeSpan};
@@ -69,7 +75,7 @@ internal sealed class MtsgRemote : RemoteConnection
         };
         client=new HttpClient(handler){Timeout=Timeout.InfiniteTimeSpan};
     }
-    HttpResponseMessage Request(HttpMethod method,string route,HttpStatusCode expected,CancellationToken ct,HttpContent? content=null,byte[]? digest=null)
+    HttpResponseMessage Request(HttpMethod method,string route,HttpStatusCode expected,CancellationToken ct,HttpContent? content=null,byte[]? digest=null,HttpStatusCode? alternate=null)
     {
         using var req=new HttpRequestMessage(method,new Uri(origin,route)){
             Version=HttpVersion.Version30,VersionPolicy=HttpVersionPolicy.RequestVersionExact,Content=content
@@ -77,10 +83,21 @@ internal sealed class MtsgRemote : RemoteConnection
         req.Headers.Authorization=new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",token);
         if(digest!=null)req.Headers.Add("X-Content-SHA256",Convert.ToHexString(digest).ToLowerInvariant());
         var response=client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,ct).GetAwaiter().GetResult();
-        if(response.Version.Major!=3 || response.StatusCode!=expected || response.Content.Headers.ContentEncoding.Count!=0){
-            int code=(int)response.StatusCode;response.Dispose();throw new IOException("MTSG request refused (HTTP "+code+"); HTTP/3 required.");
+        if(response.Version.Major!=3 || response.Content.Headers.ContentEncoding.Count!=0){
+            response.Dispose();throw new MtsgProtocolException("MTSG response requires HTTP/3 and identity encoding.");
+        }
+        if(response.StatusCode!=expected&&response.StatusCode!=alternate){
+            var code=response.StatusCode;response.Dispose();throw new MtsgProtocolException("MTSG request refused (HTTP "+(int)code+").");
         }
         return response;
+    }
+    sealed class MtsgProtocolException(string message):IOException(message) {}
+    MtsgUploadCapabilities? ProbeUpload(CancellationToken ct)
+    {
+        using var stop=Deadline(ct,30);
+        using var response=Request(HttpMethod.Get,"/v2/capabilities",HttpStatusCode.OK,stop.Token,alternate:HttpStatusCode.NotFound);
+        var caps=response.StatusCode==HttpStatusCode.NotFound?null:MtsgUploadCapabilities.Parse(ReadBounded(response,16384,stop.Token));
+        uploadCapabilities=caps;return caps;
     }
     static CancellationTokenSource Deadline(CancellationToken ct,int seconds)
     {
@@ -116,6 +133,7 @@ internal sealed class MtsgRemote : RemoteConnection
         if(path!="/")throw new IOException("MTSG supports a flat file listing only.");
         using var stop=Deadline(ct,30);
         using var probe=Request(HttpMethod.Get,"/v1/probe",HttpStatusCode.NoContent,stop.Token);
+        _=ProbeUpload(stop.Token);
         using var response=Request(HttpMethod.Get,"/v1/files",HttpStatusCode.OK,stop.Token);
         return("/",Sort("/",ParseListing(ReadBounded(response,ListingBytes,stop.Token))));
     }
@@ -151,10 +169,23 @@ internal sealed class MtsgRemote : RemoteConnection
     {
         _=FileRoute(remote);
         if(overwrite)throw new IOException("MTSG never overwrites files.");
-        if(!up){base.Transfer(local,remote,false,verify,state,ct,serverHash,autoHash,chooseVerification);return;}
+        if(!up){
+            try{
+                var capability=ProbeUpload(ct);
+                if(capability is {Downloadable:true})DownloadV2(local,remote,state,capability,ct);
+                else base.Transfer(local,remote,false,verify,state,ct,serverHash,autoHash,chooseVerification);
+                return;
+            }catch(Exception ex){state.RecordFailure(ex);throw;}
+        }
         var w=state.Workers[0];bool dispatched=false,confirmed=false;
         try{
             using var stop=Deadline(ct,1800);var cancellation=stop.Token;
+            var caps=ProbeUpload(cancellation);
+            if(caps!=null){
+                if(!caps.Writable)throw new IOException("MTSG service is read-only.");
+                UploadV2(local,remote,state,caps,ct);return;
+            }
+            foreach(var worker in state.Workers.Skip(1))worker.Status="Idle";
             using var handle=SafeMove.OpenManagement(local,false,false,readData:true);
             using var input=new FileStream(handle,FileAccess.Read);
             var identity=SafeMove.Identify(handle);long size=identity.Size;
@@ -178,6 +209,222 @@ internal sealed class MtsgRemote : RemoteConnection
         }catch(Exception ex){
             state.RecordFailure(ex);w.Status=ct.IsCancellationRequested?"Cancelled":"Failed";
             if(dispatched&&!confirmed){state.SetPhase(TransferPhase.Incomplete);state.Report("MTSG PUT result unconfirmed; inspect remote destination before retrying. Source retained.",TransferEventKind.Cleanup);}
+            throw;
+        }
+    }
+    MtsgDownloadReceipt ReadDownloadReceipt(MtsgDownloadReceipt expected,MtsgUploadCapabilities caps,CancellationToken ct)
+    {
+        using var stop=Deadline(ct,30);
+        using var response=Request(HttpMethod.Get,expected.Route,HttpStatusCode.OK,stop.Token);
+        var actual=MtsgDownloadReceipt.Parse(ReadBounded(response,16384,stop.Token),expected.Name,caps);
+        if(actual!=expected)throw new MtsgProtocolException("MTSG download identity changed.");
+        return actual;
+    }
+    void DownloadV2(string local,string remote,TransferState state,MtsgUploadCapabilities caps,CancellationToken ct)
+    {
+        string temp=local+".ms-sftp-"+Guid.NewGuid().ToString("N")+".part";
+        MtsgDownloadReceipt? receipt=null;
+        FileStream? output=null;TransferBudget.Reservation? reservation=null;
+        var commit=new CommitBoundary();bool committed=false;
+        try{
+            ct.ThrowIfCancellationRequested();
+            FolderTransfer.CheckLocal(Path.GetDirectoryName(Path.GetFullPath(local))!,true);
+            FolderTransfer.CheckLocalDestination(local,false,false);
+            state.SetVerificationPhase(TransferPhase.ServerVerification,0);
+            using(var stop=Deadline(ct,1800))
+            using(var content=new ByteArrayContent(MtsgDownloadReceipt.RequestJson(remote[1..],caps.PartSize))){
+                content.Headers.ContentType=new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+                using var response=Request(HttpMethod.Post,"/v2/downloads",HttpStatusCode.Created,stop.Token,content);
+                receipt=MtsgDownloadReceipt.Parse(ReadBounded(response,16384,stop.Token),remote[1..],caps);
+            }
+            var source=receipt;
+            long size=source.Size;state.Total=size;
+            reservation=TransferBudget.Reserve(temp,size);
+            output=SafeMove.OpenResumeFile(temp,true);output.SetLength(size);TransferBudget.CheckFloor(temp);
+            var target=output;var gate=new object();
+            state.SetPhase(TransferPhase.Downloading);
+            foreach(var worker in state.Workers)worker.Status="Idle";
+            SmallFileScheduler.RunAsync(source.Count,Math.Min(caps.DownloadWorkers,state.Workers.Length),ct,(slot,index,token)=>{
+                var w=state.Workers[slot];int length=source.Length(index);byte[] data=new byte[length];
+                for(int attempt=0;;attempt++){
+                    token.ThrowIfCancellationRequested();w.Status="QUIC / HTTP/3";
+                    try{
+                        using var stop=Deadline(token,1800);
+                        using var response=Request(HttpMethod.Get,$"{source.Route}/parts/{index}",HttpStatusCode.OK,stop.Token);
+                        if(response.Content.Headers.ContentLength!=length)throw new MtsgProtocolException("MTSG part length mismatch.");
+                        using var input=response.Content.ReadAsStreamAsync(stop.Token).GetAwaiter().GetResult();
+                        int pos=0;
+                        while(pos<length){
+                            int n=TransferBudget.ReadWithIdleTimeout(input,data.AsMemory(pos),stop.Token);
+                            if(n==0)throw new IOException("MTSG part truncated.");
+                            pos+=n;Interlocked.Add(ref w.WireBytes,n);Interlocked.Exchange(ref w.InFlight,pos);
+                            if(attempt>0)Interlocked.Add(ref state.RetryPayloadBytes,n);
+                        }
+                        byte[] extra=new byte[1];
+                        if(TransferBudget.ReadWithIdleTimeout(input,extra,stop.Token)!=0)throw new MtsgProtocolException("MTSG part exceeds expected length.");
+                        ConfirmDigest(response,SHA256.HashData(data));break;
+                    }catch(Exception ex) when(attempt==0&&!token.IsCancellationRequested&&ex is (IOException or HttpRequestException or OperationCanceledException)&&ex is not MtsgProtocolException){
+                        _=ReadDownloadReceipt(source,caps,token);
+                        Interlocked.Increment(ref state.RetryAttempts);state.Report("MTSG download part "+index+": retrying pinned session.",TransferEventKind.Retry);
+                    }finally{Interlocked.Exchange(ref w.InFlight,0);}
+                }
+                lock(gate){
+                    token.ThrowIfCancellationRequested();target.Position=source.Offset(index);target.Write(data);TransferBudget.CheckFloor(temp);
+                }
+                Interlocked.Add(ref state.Completed,length);w.Status="Idle";return Task.CompletedTask;
+            }).GetAwaiter().GetResult();
+            target.Flush(true);TransferBudget.ValidateLength(size,target.Length);
+            state.SetVerificationPhase(TransferPhase.LocalVerification,size);
+            target.Position=0;using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            byte[] buffer=new byte[256<<10];int read;
+            while((read=TransferBudget.ReadWithIdleTimeout(target,buffer,ct))!=0){
+                ct.ThrowIfCancellationRequested();hash.AppendData(buffer,0,read);Interlocked.Add(ref state.VerificationDone,read);
+            }
+            if(target.Position!=size||!CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(),Hex32(source.SHA256)))
+                throw new MtsgProtocolException("MTSG whole-file SHA-256 mismatch; download not committed.");
+            _=ReadDownloadReceipt(source,caps,ct);
+            TransferBudget.CheckFloor(temp);
+            using var zone=SecurityHardening.MarkPinnedDownload(temp,target);
+            FolderTransfer.CheckLocalDestination(local,false,false);
+            commit.Begin(ct);SafeMove.RenameManagement(target.SafeFileHandle,Path.GetFullPath(local),false);commit.Confirm();committed=true;
+            foreach(var worker in state.Workers)worker.Status="Done";
+            state.SetPhase(TransferPhase.Completed);
+        }catch{
+            foreach(var w in state.Workers){Interlocked.Exchange(ref w.InFlight,0);w.Status=ct.IsCancellationRequested?"Cancelled":"Failed";}
+            throw;
+        }finally{
+            if(commit.Uncertain)CommitBoundary.ReportUncertain(state,local,temp);
+            if(output!=null){
+                if(!committed&&!commit.Started){
+                    try{SafeMove.DeleteSource(output,CancellationToken.None);}
+                    catch{state.Report("MTSG temporary download may remain: "+temp,TransferEventKind.Cleanup);}
+                }
+                output.Dispose();
+            }
+            reservation?.Dispose();
+            if(receipt!=null){
+                try{
+                    using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                    using var response=Request(HttpMethod.Delete,receipt.Route,HttpStatusCode.NoContent,cleanup.Token,alternate:HttpStatusCode.NotFound);
+                }catch{state.Report("MTSG download session cleanup unconfirmed; server idle expiration required.",TransferEventKind.Cleanup);}
+            }
+        }
+    }
+    static void ConfirmDigest(HttpResponseMessage response,byte[] digest)
+    {
+        if(!response.Headers.TryGetValues("X-Content-SHA256",out var values)||values.Count()!=1||
+            !CryptographicOperations.FixedTimeEquals(Hex32(values.Single()),digest))throw new MtsgProtocolException("MTSG SHA-256 confirmation missing or mismatched.");
+    }
+    MtsgUploadReceipt ReadReceipt(MtsgUploadSpec spec,string id,CancellationToken ct)
+    {
+        using var stop=Deadline(ct,30);
+        using var response=Request(HttpMethod.Get,"/v2/uploads/"+id,HttpStatusCode.OK,stop.Token);
+        return spec.ParseReceipt(ReadBounded(response,256<<10,stop.Token),id);
+    }
+    void UploadV2(string local,string remote,TransferState state,MtsgUploadCapabilities caps,CancellationToken ct)
+    {
+        string? id=null;bool createDispatched=false,commitDispatched=false,confirmed=false;
+        using var handle=SafeMove.OpenManagement(local,false,false,readData:true);
+        using var input=new FileStream(handle,FileAccess.Read);
+        var identity=SafeMove.Identify(handle);long size=identity.Size;
+        if(size<0||size>caps.Maximum)throw new IOException("MTSG file exceeds the negotiated upload limit.");
+        TransferBudget.CheckStreamingSelection([size]);
+        try{
+            state.Total=size;state.SetVerificationPhase(TransferPhase.LocalVerification,size);
+            using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            byte[] scratch=new byte[256<<10];int n;
+            while((n=TransferBudget.ReadWithIdleTimeout(input,scratch,ct))!=0){
+                ct.ThrowIfCancellationRequested();hash.AppendData(scratch,0,n);Interlocked.Add(ref state.VerificationDone,n);
+            }
+            if(input.Position!=size||SafeMove.Identify(handle)!=identity)throw new IOException("MTSG upload source changed.");
+            byte[] digest=hash.GetHashAndReset();
+            var spec=new MtsgUploadSpec(remote[1..],size,caps.PartSize,Convert.ToHexString(digest).ToLowerInvariant());
+            using(var stop=Deadline(ct,30))
+            using(var content=new ByteArrayContent(spec.Json())){
+                content.Headers.ContentType=new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+                createDispatched=true;
+                using var response=Request(HttpMethod.Post,"/v2/uploads",HttpStatusCode.Created,stop.Token,content);
+                var receipt=spec.ParseReceipt(ReadBounded(response,256<<10,stop.Token));
+                if(receipt.State!="open"||receipt.Completed.Count!=0)throw new IOException("Unexpected new MTSG session state.");
+                id=receipt.Id;
+            }
+            string sessionId=id??throw new IOException("MTSG session identity absent.");
+            state.SetPhase(TransferPhase.Uploading);
+            int workers=Math.Min(caps.Workers,state.Workers.Length);
+            var sourceGate=new object();
+            foreach(var worker in state.Workers)worker.Status="Idle";
+            SmallFileScheduler.RunAsync(spec.Count,workers,ct,(slot,index,token)=>{
+                var w=state.Workers[slot];int length=spec.Length(index);
+                byte[] part=new byte[length];
+                // One pinned file handle; serialize only disk reads, never the network.
+                lock(sourceGate){
+                    input.Position=spec.Offset(index);int pos=0;
+                    while(pos<length){
+                        token.ThrowIfCancellationRequested();
+                        int got=TransferBudget.ReadWithIdleTimeout(input,part.AsMemory(pos),token);
+                        if(got==0)throw new IOException("MTSG source shortened.");
+                        pos+=got;
+                    }
+                }
+                byte[] partDigest=SHA256.HashData(part);
+                for(int attempt=0;;attempt++){
+                    token.ThrowIfCancellationRequested();
+                    long previous=0,retryPrevious=0;w.Status="QUIC / HTTP/3";
+                    try{
+                        using var stop=Deadline(token,1800);
+                        using var body=new MemoryStream(part,writable:false);
+                        using var content=new SinglePutContent(body,length,bytes=>{
+                            Interlocked.Add(ref w.WireBytes,bytes-previous);previous=bytes;
+                            Interlocked.Exchange(ref w.InFlight,bytes);
+                            if(attempt>0)Interlocked.Add(ref state.RetryPayloadBytes,bytes-retryPrevious);
+                            retryPrevious=bytes;
+                        },stop.Token);
+                        using var response=Request(HttpMethod.Put,$"/v2/uploads/{sessionId}/parts/{index}",HttpStatusCode.NoContent,stop.Token,content,partDigest);
+                        ConfirmDigest(response,partDigest);break;
+                    }catch(Exception ex) when(attempt==0&&!token.IsCancellationRequested&&ex is (IOException or HttpRequestException or OperationCanceledException)&&ex is not MtsgProtocolException){
+                        // Query the same session before a bounded identical replay.
+                        var receipt=ReadReceipt(spec,sessionId,token);
+                        if(receipt.State!="open")throw new IOException("MTSG session is no longer open.",ex);
+                        // Replay even if listed as completed: obtain the server's per-part digest.
+                        Interlocked.Increment(ref state.RetryAttempts);
+                        state.Report("MTSG part "+index+": retrying identical content.",TransferEventKind.Retry);
+                    }finally{Interlocked.Exchange(ref w.InFlight,0);}
+                }
+                Interlocked.Add(ref state.Completed,length);w.Status="Idle";return Task.CompletedTask;
+            }).GetAwaiter().GetResult();
+            ct.ThrowIfCancellationRequested();
+            if(SafeMove.Identify(handle)!=identity)throw new IOException("MTSG upload source changed.");
+            state.SetVerificationPhase(TransferPhase.ServerVerification,size);
+            try{
+                using var stop=Deadline(ct,1800);
+                using var content=new ByteArrayContent([]);
+                commitDispatched=true;
+                using var response=Request(HttpMethod.Post,"/v2/uploads/"+sessionId+"/commit",HttpStatusCode.Created,stop.Token,content,alternate:HttpStatusCode.OK);
+                ConfirmDigest(response,digest);
+                var receipt=spec.ParseReceipt(ReadBounded(response,256<<10,stop.Token),sessionId);
+                if(receipt.State!="committed")throw new MtsgProtocolException("MTSG commit not confirmed.");
+            }catch(Exception ex) when(!ct.IsCancellationRequested&&ex is (IOException or HttpRequestException or OperationCanceledException)&&ex is not MtsgProtocolException){
+                // No blind commit replay. A matching committed receipt is the only recovery.
+                var receipt=ReadReceipt(spec,sessionId,ct);
+                if(receipt.State!="committed")throw new IOException("MTSG commit result unconfirmed.",ex);
+            }
+            if(SafeMove.Identify(handle)!=identity)throw new IOException("MTSG upload source changed.");
+            confirmed=true;Interlocked.Exchange(ref state.VerificationDone,size);
+            foreach(var worker in state.Workers)worker.Status="Done";
+            state.SetPhase(TransferPhase.Completed);
+        }catch{
+            foreach(var worker in state.Workers){Interlocked.Exchange(ref worker.InFlight,0);worker.Status=ct.IsCancellationRequested?"Cancelled":"Failed";}
+            if(id!=null&&!commitDispatched){
+                try{
+                    using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                    using var response=Request(HttpMethod.Delete,"/v2/uploads/"+id,HttpStatusCode.NoContent,cleanup.Token,alternate:HttpStatusCode.NotFound);
+                }catch{state.Report("MTSG session cleanup unconfirmed; server idle expiration required.",TransferEventKind.Cleanup);}
+            }else if(commitDispatched&&!confirmed){
+                state.SetPhase(TransferPhase.Incomplete);
+                state.Report("MTSG commit result unconfirmed; inspect remote destination before retrying. Source retained.",TransferEventKind.Cleanup);
+            }else if(createDispatched){
+                state.Report("MTSG session creation unconfirmed; any orphan expires on the server.",TransferEventKind.Cleanup);
+            }
             throw;
         }
     }
