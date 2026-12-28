@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// One HTTP/3 request over private inherited stdio. No listener, proxy or TCP fallback.
+// Pinned HTTPS for pairing only. File operations always require HTTP/3.
 package main
 
 import (
@@ -45,14 +45,17 @@ func run() error {
  var q request
  if err=json.Unmarshal(line,&q);err!=nil { return err }
  pin,err:=hex32(q.Pin);if err!=nil{return err}
- if _,err=hex32(q.Token);err!=nil{return err}
+ pair := q.Method=="POST"
+ if !pair {if _,err=hex32(q.Token);err!=nil{return err}}
  u,err:=url.Parse(q.URL)
  if err!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.RawQuery!=""||u.Fragment!=""||u.Opaque!="" {return errors.New("invalid origin")}
  isFile:=strings.HasPrefix(u.Path,"/v1/files/")&&len(u.Path)>len("/v1/files/")&&!strings.ContainsAny(strings.TrimPrefix(u.Path,"/v1/files/"),"/\\")
- if q.Method!="GET"&&q.Method!="PUT" || !isFile&&u.Path!="/v1/files"&&u.Path!="/v1/probe" {return errors.New("invalid route")}
+ if pair {
+  if (u.EscapedPath()!="/v1/pair/request" && u.EscapedPath()!="/v1/pair/result") || q.Token!="" || q.Digest!="" || q.Length<=0 || q.Length>4096 {return errors.New("invalid pairing request")}
+ } else if q.Method!="GET"&&q.Method!="PUT" || !isFile&&u.Path!="/v1/files"&&u.Path!="/v1/probe" {return errors.New("invalid route")}
  var body io.Reader
  var counted *countedReader
- if q.Method=="PUT" {
+ if pair {body=io.LimitReader(input,q.Length)} else if q.Method=="PUT" {
   if !isFile||q.Length<0||q.Length>maxFile {return errors.New("invalid upload")}
   if _,err=hex32(q.Digest);err!=nil{return err}
   if q.Length==0 {body=http.NoBody} else {counted=&countedReader{r:io.LimitReader(input,q.Length)};body=counted}
@@ -66,15 +69,20 @@ func run() error {
  tr:=&http3.Transport{TLSClientConfig:tlsConfig,MaxResponseHeaderBytes:32<<10,DisableCompression:true}
  defer tr.Close()
  client:=&http.Client{Transport:tr,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ if pair {
+  client.Transport=&http.Transport{TLSClientConfig:tlsConfig,DisableCompression:true,MaxResponseHeaderBytes:16384}
+  client.Timeout=8*time.Second
+ }
  ctx,cancel:=context.WithTimeout(context.Background(),30*time.Minute);defer cancel()
  req,err:=http.NewRequestWithContext(ctx,q.Method,u.String(),body);if err!=nil{return err}
- req.Header.Set("Authorization","Bearer "+q.Token)
+ if pair {req.ContentLength=q.Length;req.Header.Set("Content-Type","application/json")} else {req.Header.Set("Authorization","Bearer "+q.Token)}
  if q.Method=="PUT" {req.ContentLength=q.Length;req.Header.Set("X-Content-SHA256",q.Digest)}
  res,err:=client.Do(req);if err!=nil{return err};defer res.Body.Close()
  if q.Method=="PUT"&&res.StatusCode>=200&&res.StatusCode<300&&counted!=nil&&counted.count.Load()!=q.Length {return errors.New("early upload response")}
- if res.ProtoMajor!=3||res.Header.Get("Content-Encoding")!="" {return errors.New("unexpected protocol or encoding")}
+ if (!pair && res.ProtoMajor!=3)||res.Header.Get("Content-Encoding")!="" {return errors.New("unexpected protocol or encoding")}
  limit:=maxFile
  if !isFile||q.Method=="PUT" {limit=2<<20}
+ if pair {limit=16384}
  // Never stream an unbounded response, even for errors.
  if res.ContentLength>limit{return errors.New("response too large")}
  digest:=""

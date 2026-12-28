@@ -1,5 +1,14 @@
 {
   "zh-TW": {
+    "簡單碼": "簡單碼",
+    "申請配對": "申請配對",
+    "取消配對": "取消配對",
+    "等待放行（最多 5 分鐘）": "等待放行（最多 5 分鐘）",
+    "簡單碼格式不正確。": "簡單碼格式不正確。",
+    "要向 {0} 申請配對嗎？": "要向 {0} 申請配對嗎？",
+    "配對已取消或逾時。": "配對已取消或逾時。",
+    "服務端已拒絕配對。": "服務端已拒絕配對。",
+    "配對失敗，請確認簡單碼、服務端視窗與 TCP 連線。": "配對失敗，請確認簡單碼、服務端視窗與 TCP 連線。",
     "SMB（暫停支援）": "SMB（暫停支援）",
     "網路路徑診斷（實驗）": "網路路徑診斷（實驗）",
     "實驗性網路功能": "實驗性網路功能",
@@ -533,6 +542,15 @@
     "臨時介面仍由目前的 MS-SFTP 程序管理；關閉程式時會嘗試移除。": "臨時介面仍由目前的 MS-SFTP 程序管理；關閉程式時會嘗試移除。"
   },
   "en-GB": {
+    "簡單碼": "Pairing code",
+    "申請配對": "Request pairing",
+    "取消配對": "Cancel pairing",
+    "等待放行（最多 5 分鐘）": "Awaiting approval (up to 5 min)",
+    "簡單碼格式不正確。": "Invalid pairing code.",
+    "要向 {0} 申請配對嗎？": "Request pairing with {0}?",
+    "配對已取消或逾時。": "Pairing cancelled or timed out.",
+    "服務端已拒絕配對。": "The server declined pairing.",
+    "配對失敗，請確認簡單碼、服務端視窗與 TCP 連線。": "Pairing failed. Check the code, server GUI and TCP connection.",
     "SMB（暫停支援）": "SMB (temporarily disabled)",
     "網路路徑診斷（實驗）": "Network path diagnostics (experimental)",
     "實驗性網路功能": "Experimental networking",
@@ -1066,6 +1084,15 @@
     "臨時介面仍由目前的 MS-SFTP 程序管理；關閉程式時會嘗試移除。": "The temporary adapter is owned by this MS-SFTP process; it will be removed when the process exits."
   },
   "ja-JP": {
+    "簡單碼": "ペアリングコード",
+    "申請配對": "ペアリングを申請",
+    "取消配對": "ペアリングをキャンセル",
+    "等待放行（最多 5 分鐘）": "承認待ち（最大5分）",
+    "簡單碼格式不正確。": "コードの形式が正しくありません。",
+    "要向 {0} 申請配對嗎？": "{0} にペアリングを申請しますか？",
+    "配對已取消或逾時。": "キャンセルまたは時間切れです。",
+    "服務端已拒絕配對。": "サーバーがペアリングを拒否しました。",
+    "配對失敗，請確認簡單碼、服務端視窗與 TCP 連線。": "コード、サーバーの管理画面、TCP 接続を確認してください。",
     "SMB（暫停支援）": "SMB（一時停止）",
     "網路路徑診斷（實驗）": "ネットワーク経路診断（実験）",
     "實驗性網路功能": "実験的ネットワーク機能",
@@ -1599,6 +1626,15 @@
     "臨時介面仍由目前的 MS-SFTP 程序管理；關閉程式時會嘗試移除。": "一時アダプターは現在の MS-SFTP プロセスが管理しています。プロセス終了時に削除します。"
   },
   "ca-ES": {
+    "簡單碼": "Codi de vinculació",
+    "申請配對": "Sol·licita la vinculació",
+    "取消配對": "Cancel·la la vinculació",
+    "等待放行（最多 5 分鐘）": "Esperant aprovació (màxim 5 min)",
+    "簡單碼格式不正確。": "El codi no és vàlid.",
+    "要向 {0} 申請配對嗎？": "Vols sol·licitar la vinculació amb {0}?",
+    "配對已取消或逾時。": "Vinculació cancel·lada o caducada.",
+    "服務端已拒絕配對。": "El servidor ha rebutjat la vinculació.",
+    "配對失敗，請確認簡單碼、服務端視窗與 TCP 連線。": "Comprova el codi, la finestra del servidor i la connexió TCP.",
     "SMB（暫停支援）": "SMB (temporalment desactivat)",
     "網路路徑診斷（實驗）": "Diagnòstic de rutes de xarxa (experimental)",
     "實驗性網路功能": "Funcions de xarxa experimentals",

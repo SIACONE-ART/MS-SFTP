@@ -29,6 +29,8 @@ internal static class Program
             File.WriteAllText(Path.Combine(root,"transfer-limits.json"),"""{"MinimumFreeBytes":0,"MaximumFileBytes":4096,"MaximumDirectoryEntries":4,"MaximumDragCacheBytes":8192}""");
             TransferBudget.Load(root);
             Test("bridge permission matrix",Bridge);
+            Test("MTSG pairing contract",PairingContract);
+            Test("MTSG portable names, listing and certificate pin",MtsgPolicy);
             Test("cancellation operation identity",CancellationIdentity);
             Test("window snap layout and minimum sizes",WindowSnapping);
             Test("tray close and cooperative exit policy",TrayPolicy);
@@ -78,6 +80,72 @@ internal static class Program
             Test("WebDAV diagnostics and upload pacing",DavDiagnostics);
         } finally { try { Directory.Delete(root,true); } catch(Exception e){failed++;Console.WriteLine("FAIL scratch cleanup: "+e.Message);} }
         Console.WriteLine($"{passed} passed, {failed} failed");return failed==0?0:1;
+    }
+    sealed class PairFixture(string final):System.Net.Http.HttpMessageHandler
+    {
+        string? claim;
+        protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage req,CancellationToken ct)
+        {
+            Check(req.Method==System.Net.Http.HttpMethod.Post && req.Headers.Authorization==null,"pairing POST without credentials");
+            using var json=System.Text.Json.JsonDocument.Parse(await req.Content!.ReadAsByteArrayAsync(ct));
+            string next=json.RootElement.GetProperty("claim").GetString()!;
+            bool first=claim==null;
+            Check(req.RequestUri!.AbsoluteUri=="https://example.invalid:7443/v1/pair/"+(first?"request":"result"),"pairing route");
+            Check(json.RootElement.GetProperty("ticket").GetString()==new string('b',48),"pairing ticket");
+            Check(MtsgRemote.Hex32(next).Length==32&&(first||claim==next),"same claim");
+            claim=next;
+            return new System.Net.Http.HttpResponseMessage(HttpStatusCode.OK){
+                Content=new System.Net.Http.StringContent(first?"""{"state":"pending"}""":final)
+            };
+        }
+    }
+    static void PairingContract()
+    {
+        string pin=new string('a',64),token=new string('c',64),url="https://example.invalid:7443";
+        string Code(string address)=>"MTSG1-"+Convert.ToBase64String(Convert.FromHexString(pin+new string('b',48))
+            .Concat(Encoding.UTF8.GetBytes(address)).ToArray()).TrimEnd('=').Replace('+','-').Replace('/','_');
+        foreach(string bad in new[]{"http://example.invalid",url+"/data",url+"?q","https://user@example.invalid"})
+            Reject<FormatException>(()=>new MtsgPairing(Code(bad)));
+        var pair=new MtsgPairing(Code(url));
+        string approved=System.Text.Json.JsonSerializer.Serialize(new {state="approved",endpoint=new {url,fingerprint=pin,dataToken=token}});
+        LoginProfile Run(string body,CancellationToken ct=default){
+            using var client=new System.Net.Http.HttpClient(new PairFixture(body));
+            return new MtsgPairing(Code(url)).Exchange(client,ct).GetAwaiter().GetResult();
+        }
+        var profile=Run(approved);
+        Check(profile.Protocol=="mtsg"&&profile.Host=="example.invalid"&&profile.Port==7443&&profile.Password==token,"pairing login");
+        Reject<UnauthorizedAccessException>(()=>Run("""{"state":"denied"}"""));
+        Reject<OperationCanceledException>(()=>Run(approved,new CancellationToken(true)));
+        foreach(var bad in new[]{approved.Replace(pin,token),approved.Replace("7443","8443")}){
+            using var doc=System.Text.Json.JsonDocument.Parse(bad);
+            Reject<FormatException>(()=>pair.Approved(doc.RootElement));
+        }
+    }
+    static void MtsgPolicy()
+    {
+        Check(MtsgRemote.ValidName("Album 01.wav"),"portable MTSG file");
+        Check(MtsgRemote.FileRoute("/Album 01.wav")=="/v1/files/Album%2001.wav","escaped API path");
+        foreach(var bad in new[]{"../x","/x","x/y","CON.txt","COM0.bin","LPT9","x.","x ","a%2fb","日本語"})
+            Check(!MtsgRemote.ValidName(bad),"unsafe MTSG name");
+        Reject<IOException>(()=>MtsgRemote.FileRoute("/folder/test"));
+        Reject<ArgumentException>(()=>MtsgRemote.Hex32("short"));
+        var rows=MtsgRemote.ParseListing(Encoding.UTF8.GetBytes("""[{"name":"test.bin","size":1,"modified":"2026-12-26T00:00:00Z"}]"""));
+        Check(rows.Count==1&&rows[0].Path=="/test.bin"&&rows[0].Size==1&&!rows[0].Directory,"flat metadata");
+        Reject<IOException>(()=>MtsgRemote.ParseListing(Encoding.UTF8.GetBytes("""[{"name":"x","size":0,"modified":""},{"name":"X","size":0,"modified":""}]""")));
+        Reject<IOException>(()=>MtsgRemote.ParseListing(Encoding.UTF8.GetBytes("""[{"name":"x","size":-1,"modified":""}]""")));
+        Reject<IOException>(()=>MtsgRemote.ParseListing(new byte[(2<<20)+1]));
+        using var key=System.Security.Cryptography.ECDsa.Create();
+        var req=new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=MTSG fixture",key,System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var now=DateTimeOffset.UtcNow;
+        using var cert=req.CreateSelfSigned(now.AddMinutes(-5),now.AddMinutes(5));
+        var pin=System.Security.Cryptography.SHA256.HashData(cert.RawData);
+        Check(MtsgRemote.PinMatches(cert,pin,now.UtcDateTime),"exact MTSG DER pin");
+        Check(!MtsgRemote.PinMatches(cert,new byte[32],now.UtcDateTime),"wrong pin");
+        Check(!MtsgRemote.PinMatches(cert,pin,now.AddDays(1).UtcDateTime),"expired pin");
+        Check(!MtsgRemote.PinMatches(null,pin,now.UtcDateTime),"missing certificate");
+        Reject<ArgumentException>(()=>new MtsgRemote(new LoginProfile("mtsg","example.invalid",443,"bad","bad","")));
+        try { using var connection=RemoteConnection.Create(new LoginProfile("mtsg","example.invalid",443,"bad","bad","")); throw new Exception("MTSG factory accepted invalid credentials"); }
+        catch(ArgumentException ex) { Check(ex.Message.Contains("64-hex certificate fingerprint"),"MTSG factory reaches credential validation"); }
     }
     static void SecurityBoundaries()
     {
@@ -626,7 +694,7 @@ internal static class Program
     }
     static void Bridge()
     {
-        var expected=new Dictionary<string,string[]> { ["connection"]=["connect","chooseKey","disconnect","language","toggle","draftProtocol","selectProfile","forget","layout","downloadUrl","theme"], ["advanced"]=["advancedApply","advancedReset","networkDiscover","networkProbe"], ["url"]=["directDownload","cancel"], ["local"]=["manage","local","selection","nativeDrag","upload","download","preview"], ["remote"]=["manage","remote","selection","nativeDrag","upload","download","pickUpload","saveDownload","externalDrop","dropError","preview"], ["preview"]=["closePreview","mediaReady","mediaRejected"], ["transfer"]=["cancel","resetConnections","skipVerification"], ["logs"]=[] };
+        var expected=new Dictionary<string,string[]> { ["connection"]=["cancelPair","connect","chooseKey","disconnect","language","toggle","draftProtocol","selectProfile","forget","layout","downloadUrl","theme"], ["advanced"]=["advancedApply","advancedReset","networkDiscover","networkProbe"], ["url"]=["directDownload","cancel"], ["local"]=["manage","local","selection","nativeDrag","upload","download","preview"], ["remote"]=["manage","remote","selection","nativeDrag","upload","download","pickUpload","saveDownload","externalDrop","dropError","preview"], ["preview"]=["closePreview","mediaReady","mediaRejected"], ["transfer"]=["cancel","resetConnections","skipVerification"], ["logs"]=[] };
         var actions=expected.Values.SelectMany(x=>x).Append("ready").Append("unknown").Distinct();
         foreach(var pair in expected)foreach(var action in actions)Check(MainForm.AllowedAction(pair.Key,action)==(action=="ready"||pair.Value.Contains(action)),pair.Key+":"+action);
         Check(!MainForm.AllowedAction("unknown","download"),"unknown window");

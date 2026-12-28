@@ -176,7 +176,8 @@ internal sealed partial class MainForm : GlassForm
         }
         finally {drainingLogs=false;}
     }
-    void State(){Send("state",new {busy,connected=Connected,cancellable=cancellation!=null&&!cancellation.IsCancellationRequested,cancelId=cancellationScope.Id,directUrlActive,networkProbeAvailable=SourceAddressPool.Targets(settings).Length>0,protocol=alternate?.Protocol??(settings!=null?"sftp":draftProtocol)}); UpdateExportControls();}
+    bool pairing;
+    void State(){Send("state",new {busy,pairing,connected=Connected,cancellable=cancellation!=null&&!cancellation.IsCancellationRequested,cancelId=cancellationScope.Id,directUrlActive,networkProbeAvailable=SourceAddressPool.Targets(settings).Length>0,protocol=alternate?.Protocol??(settings!=null?"sftp":draftProtocol)}); UpdateExportControls();}
     void PublishWindows()=>Send("windows",windows.ToDictionary(x=>x.Key,x=>x.Value.Form.Visible));
     async Task Toggle(string id,bool showOnly=false)
     {
@@ -266,7 +267,7 @@ internal sealed partial class MainForm : GlassForm
     LoginProfile WithCurrentRoute(LoginProfile profile)
     {
         string protocol=profile.Protocol;
-        var proxy=protocol=="smb"||advanced.ProxyKind=="direct"?null:ProxySettings.Create(protocol,advanced.ProxyKind,advanced.ProxyHost,advanced.ProxyPort,advanced.ProxyUser,advanced.ProxyPassword);
+        var proxy=(protocol is "smb" or "mtsg")||advanced.ProxyKind=="direct"?null:ProxySettings.Create(protocol,advanced.ProxyKind,advanced.ProxyHost,advanced.ProxyPort,advanced.ProxyUser,advanced.ProxyPassword);
         return profile with {Proxy=proxy,SecondaryHost=protocol=="sftp"?advanced.SecondaryHost:"",
             SecondaryPort=protocol=="sftp"?advanced.SecondaryPort:22};
     }
@@ -324,7 +325,7 @@ internal sealed partial class MainForm : GlassForm
                     throw new ArgumentException(I18n.T("輔助 SFTP 主機不合法。"));
                 next=next with {SecondaryHost=secondary,SecondaryPort=ReadSecondaryPort(e,secondary)};
             }
-            if(draftProtocol!="smb"){
+            if(draftProtocol is not ("smb" or "mtsg")){
                 string kind=Str(e,"proxyKind"),host=Str(e,"proxyHost").Trim(),user=Str(e,"proxyUser");
                 int port=kind=="direct"?1080:Int(e,"proxyPort",1,65535);
                 string password=Str(e,"proxyPassword");
@@ -360,7 +361,7 @@ internal sealed partial class MainForm : GlassForm
     }
     static Options ReadOptions(JsonElement e) => new(Int(e,"up",1,64), Int(e,"down",1,64), Int(e,"chunk",1,256), e.GetProperty("verify").GetBoolean(),e.TryGetProperty("adaptive",out var a)&&a.GetBoolean(),e.TryGetProperty("serverHash",out var h)&&h.GetBoolean(),e.TryGetProperty("resume",out var r)&&r.GetBoolean(),e.TryGetProperty("pack",out var p)&&p.GetBoolean(),e.TryGetProperty("autoHash",out var ah)&&ah.GetBoolean());
     internal static bool AllowedAction(string id,string action)=>action=="ready"||(id switch {
-        "connection"=>action is "connect" or "chooseKey" or "disconnect" or "language" or "toggle" or "draftProtocol" or "selectProfile" or "forget" or "layout" or "downloadUrl" or "theme",
+        "connection"=>action is "cancelPair" or "connect" or "chooseKey" or "disconnect" or "language" or "toggle" or "draftProtocol" or "selectProfile" or "forget" or "layout" or "downloadUrl" or "theme",
         "advanced"=>action is "advancedApply" or "advancedReset" or "networkDiscover" or "networkProbe",
         "url"=>action is "directDownload" or "cancel",
         "local"=>action is "manage" or "local" or "selection" or "nativeDrag" or "upload" or "download" or "preview",
@@ -418,7 +419,7 @@ internal sealed partial class MainForm : GlassForm
             }
             if(action=="draftProtocol" && id=="connection" && !busy && !Connected){
                 string p=Str(e,"protocol");
-                if(p is "sftp" or "smb" or "ftp" or "ftps" or "http" or "https"){draftProtocol=p;State();}
+                if(p is "sftp" or "smb" or "ftp" or "ftps" or "http" or "https" or "mtsg"){draftProtocol=p;State();}
                 return;
             }
             if(action=="selectProfile"&&id=="connection"&&!busy&&!Connected){SelectLogin(e);return;}
@@ -433,6 +434,10 @@ internal sealed partial class MainForm : GlassForm
                         Log(I18n.T("已要求跳過 SHA-256 驗證。"),"warn");
                     TickStats();
                 }
+                return;
+            }
+            if(action=="cancelPair"){
+                if(pairing && cancellationScope.TryCancel(Str(e,"cancelId")))State();
                 return;
             }
             if (action == "cancel") {
@@ -517,8 +522,43 @@ internal sealed partial class MainForm : GlassForm
         try { File.WriteAllText(tmp,JsonSerializer.Serialize(updated,json)); File.Move(tmp,path,true); pins=updated; }
         finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }
+    async Task PairMtsg(string code)
+    {
+        MtsgPairing pair;
+        try { pair=new MtsgPairing(code); }
+        catch(Exception){throw new IOException(I18n.T("簡單碼格式不正確。"));}
+        using var wait=new CancellationTokenSource();
+        SetBusy(true);
+        LoginProfile profile;
+        try {
+            if(MessageBox.Show(this,I18n.F("要向 {0} 申請配對嗎？",pair.Origin.Authority),
+                "MTSG",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes || exitRequested)return;
+            draftProtocol="mtsg";
+            cancellation=wait;
+            pairing=true;
+            wait.CancelAfter(TimeSpan.FromMinutes(5));
+            State();
+            using var http=new System.Net.Http.HttpClient(pair.Transport());
+            profile=await pair.Exchange(http,wait.Token);
+            wait.Token.ThrowIfCancellationRequested();
+            if(exitRequested||closing)return;
+        }
+        catch(Exception) when(wait.IsCancellationRequested){
+            To("connection",Pack("notice",new {message=I18n.T("配對已取消或逾時。")}));return;
+        }
+        catch(UnauthorizedAccessException){throw new IOException(I18n.T("服務端已拒絕配對。"));}
+        catch(Exception){throw new IOException(I18n.T("配對失敗，請確認簡單碼、服務端視窗與 TCP 連線。"));}
+        finally {pairing=false;cancellation=null;SetBusy(false);}
+        To("connection",Pack("paired",new {profile.Host,profile.Port}));
+        await ConnectAlternate(profile,false);
+    }
+
     async Task ConnectServer(JsonElement e)
     {
+        if(e.TryGetProperty("pairCode",out var code)){
+            if(Str(e,"protocol")=="mtsg")await PairMtsg(code.GetString()??"");
+            return;
+        }
         string host=Str(e,"host").Trim(), user=Str(e,"user").Trim(); int port=Int(e,"port",1,65535);
         string protocol=Str(e,"protocol"), root=Str(e,"root").Trim(), password=Str(e,"password");
         string keyPath=e.TryGetProperty("keyPath",out var kp)?(kp.GetString()??"").Trim():"";
@@ -532,7 +572,7 @@ internal sealed partial class MainForm : GlassForm
         if(secondary.Length>0 && string.Equals(host,secondary,StringComparison.OrdinalIgnoreCase)&&port==secondaryPort)
             throw new ArgumentException(I18n.T("Duplicate SFTP endpoint"));
         bool remember=e.GetProperty("remember").GetBoolean();
-        string kind=protocol=="smb"?"direct":advanced.ProxyKind;
+        string kind=(protocol is "smb" or "mtsg")?"direct":advanced.ProxyKind;
         var proxy=kind=="direct"?null:ProxySettings.Create(protocol,kind,advanced.ProxyHost,advanced.ProxyPort,advanced.ProxyUser,advanced.ProxyPassword);
         bool useServer=e.TryGetProperty("useSavedPassword",out var use)&&use.ValueKind==JsonValueKind.True&&password.Length==0;
         if(useServer){
@@ -637,6 +677,7 @@ internal sealed partial class MainForm : GlassForm
     async Task TransferFolders(List<Entry> entries,bool up,bool move,string? sourceBase=null,string? localBaseOverride=null)
     {
         var s=settings;var other=alternate;if(s==null&&other==null)return;
+        if(other is MtsgRemote)throw new IOException("MTSG v1 supports individual files only.");
         if(move){SetBusy(true);try{if(MessageBox.Show(this,I18n.T("資料夾只支援複製，保留所有來源。繼續？"),I18n.T("安全移動確認"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;}finally{SetBusy(false);}}
         string lb=localBaseOverride??sourceBase??localDir,rb=remoteDir;
         if(up&&entries.Any(e=>IsExportCachePath(e.Path)))throw new IOException(I18n.T("資料夾含有不安全的名稱、連結或特殊檔案，已停止。"));

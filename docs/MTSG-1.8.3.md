@@ -4,6 +4,14 @@ MS-SFTP 1.8.3.2 對接 MTSG v0.1.2 的 v1 HTTP API。兩個獨立專案，不是
 
 ## 使用方式
 
+### 簡單碼（支援 MTSG1 的服務端）
+
+在 MTSG 管理視窗產生簡單碼，透過可信管道傳送。MS-SFTP 選 MTSG 並勾選「簡單碼」，貼上後按「申請配對」，確認目標主機。管理端需保持開啟並核對申請來源，五分鐘內放行。未使用的碼自產生起十分鐘失效。取消只停止本機等候，請在服務端拒絕舊申請並重新產碼。
+
+配對使用相同埠的 HTTPS/TCP，檔案仍用 HTTP/3 over UDP。Windows 10 需重建同版 Go helper。客戶端只在記憶體使用核准取得的資料權杖，不儲存此登入。五分鐘只限制放行時間，並非資料權杖的有效期限。
+
+### 手動登入
+
 1. 啟動 MTSG storage 或 relay，取得 **data-only pairing**（url、fingerprint、dataToken）。透過可信管道核對服務端憑證 SHA-256 指紋；不要使用 Admin Token。
 2. 在 MS-SFTP 連線控制台選 MTSG (QUIC / HTTP/3)。Primary Host 輸入 URL 的主機部分（可為 IPv6，不含 https://），Port 填 URL 的實際 UDP 埠（不是必定 443）。
 3. TLS SHA-256 Fingerprint 填 64 個十六進位字元的 fingerprint；Data Token 填 dataToken。可用既有 DPAPI 儲存連線機制。

@@ -36,7 +36,7 @@ internal sealed class MtsgQuicBridge(byte[] pin) : HttpMessageHandler
             string digest=request.Headers.TryGetValues("X-Content-SHA256",out var values)?values.Single():"";
             var meta=JsonSerializer.SerializeToUtf8Bytes(new {
                 URL=request.RequestUri!.AbsoluteUri,Method=request.Method.Method,
-                Token=request.Headers.Authorization!.Parameter,Pin=Convert.ToHexString(pin),Digest=digest,Length=length
+                Token=request.Headers.Authorization?.Parameter??"",Pin=Convert.ToHexString(pin),Digest=digest,Length=length
             });
             if(meta.Length>=8191)throw new IOException("MTSG QUIC request header exceeds limit.");
             await stdin.WriteAsync(meta,ct).ConfigureAwait(false);
@@ -56,7 +56,7 @@ internal sealed class MtsgQuicBridge(byte[] pin) : HttpMessageHandler
             if(status>=200&&status<300)await upload.ConfigureAwait(false);
             else {Stop(p);try{await upload.ConfigureAwait(false);}catch{}}
             // Error bodies are never consumed by MtsgRemote.
-            var response=new HttpResponseMessage((HttpStatusCode)status){Version=HttpVersion.Version30,Content=new StreamContent(new ChildStream(p,stdout))};
+            var response=new HttpResponseMessage((HttpStatusCode)status){Version=request.Method==HttpMethod.Post?HttpVersion.Version11:HttpVersion.Version30,Content=new StreamContent(new ChildStream(p,stdout))};
             if(responseLength>=0)response.Content.Headers.ContentLength=responseLength;
             string? hash=root.GetProperty("Digest").GetString();
             if(!string.IsNullOrEmpty(hash)){_=MtsgRemote.Hex32(hash);response.Headers.Add("X-Content-SHA256",hash);}

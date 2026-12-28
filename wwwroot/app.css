@@ -263,3 +263,6 @@ body[data-native="connection"] #keyFields[hidden]{display:none!important}
 .network-adapter input{min-width:0;width:100%;padding:5px 7px;border:1px solid var(--border);border-radius:6px;background:var(--field);color:var(--ink)}
 .network-adapter .network-actions{margin:6px 0 3px}
 .network-adapter p{margin:4px 0}
+
+#pairRow label,#pairCode{flex:1;min-width:0}
+#pairRow[hidden],#pairModeLabel[hidden],#loginFields[hidden],#pairCancel[hidden]{display:none!important}

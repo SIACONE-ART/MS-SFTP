@@ -353,3 +353,33 @@ renderNetworkDiagnostics({error:'cancelled'});assert.equal($('networkResults').h
 assert.match(html,/<details[^>]*id="networkPanel"/);assert.ok(!html.includes('id="networkAdapterStart"'));assert.ok(!src.includes("send('networkAdapterStart'") );
 assert.ok(!html.includes('id="networkAdapterCleanup"'));assert.ok(!src.includes("send('networkAdapterCleanup'") );
 console.log('PASS read-only network diagnostics controls and literal rendering');
+
+assert.match(html,/<option value="mtsg">MTSG \(QUIC \/ HTTP\/3\)<\/option>/);
+assert.match(html,/<span id="userLabel">Username<\/span>/);
+assert.ok(src.includes("TLS SHA-256 Fingerprint")&&src.includes("Data Token"));
+assert.ok(src.includes("state.protocol!=='mtsg'"));
+console.log("PASS MTSG QUIC protocol selector and credential fields");
+
+const mtsgNodes=Object.fromEntries(['protocol','userLabel','user','secondaryGroup','proxyGroup','secondaryFields','rootLabel','remoteRoot','protocolHint','passwordLabel','keyAuth','keyFields','keyPathLabel','chooseKey','keyPath'].map(id=>[id,{value:'',checked:false,hidden:false,disabled:false,textContent:'',placeholder:''}]));
+const mtsgCtx=vm.createContext({assert,$:id=>mtsgNodes[id],state:{busy:false,connected:false},t:k=>k,proxyUI:()=>{}});
+vm.runInContext(extract('function keyUI(){','function resetPair()')+`
+$('protocol').value='mtsg';protocolUI();assert.equal($('userLabel').textContent,'TLS SHA-256 Fingerprint');assert.equal($('passwordLabel').textContent,'Data Token');assert.equal($('proxyGroup').hidden,true);assert.equal($('rootLabel').hidden,true);
+$('protocol').value='sftp';protocolUI();assert.equal($('userLabel').textContent,'Username');assert.equal($('secondaryGroup').hidden,false);
+`,mtsgCtx);
+console.log('PASS MTSG protocol field switching');
+
+const pairNodes=Object.fromEntries(['protocol','pairMode','pairModeLabel','pairRow','loginFields','remember','pairCode','pairStart','pairCancel','notice','savedProfile'].map(id=>[id,{parentElement:{},focus(){}}]));
+const pairCtx=vm.createContext({assert,$:id=>pairNodes[id],state:{},messages:[],t:k=>k,clearSavedPassword:()=>{}});
+vm.runInContext(extract('function resetPair()',"$('protocol').onchange=")+`
+function send(action,data){messages.push({action,...data})}
+function update(){pairUI()}
+$('protocol').value='mtsg';$('pairMode').checked=true;$('pairMode').onchange();
+assert.ok($('loginFields').hidden && !$('pairRow').hidden && $('remember').parentElement.hidden);
+$('pairCode').value=' MTSG1-test ';$('pairStart').onclick();
+assert.equal($('pairCode').value,'');assert.deepEqual(Object.keys(messages[0]).sort(),['action','pairCode','protocol']);
+state={busy:true,pairing:true,cancellable:true,cancelId:'fresh'};pairUI();$('pairStart').onclick();$('pairCancel').onclick();
+assert.equal(messages.length,2);assert.equal(messages[1].cancelId,'fresh');
+state={busy:true,cancellable:true,cancelId:'other'};$('pairCancel').onclick();assert.equal(messages.length,2);
+resetPair();pairUI();assert.ok($('pairRow').hidden&&!$('loginFields').hidden);
+`,pairCtx);
+console.log('PASS MTSG pairing code isolation and scoped cancellation');
