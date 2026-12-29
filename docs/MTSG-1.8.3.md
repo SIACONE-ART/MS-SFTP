@@ -45,6 +45,13 @@ dotnet build
 ./scripts/Build-MtsgQuic.ps1 -OutputDir ./bin/Debug/net10.0-windows10.0.17763.0
 ```
 
-Helper 須與 MS-SFTP.exe 同目錄；正式 CI 安裝包自動包含對應 x64/x86/ARM64 版本。
+手動建置／可攜版 Helper 須與 MS-SFTP.exe 同目錄；自 1.9.0.1 起安裝版 Helper 位於 bin/，GUI 位於 core/。正式 CI 安裝包自動包含對應 x64/x86/ARM64 版本。
 建置會下載 Go 模組並產生 go.sum；首次建置後應審查並提交 go.sum。
 不需安裝 Wintun 或 Hyper-V，不修改系統網路設定。原生 QUIC 的失敗不自動重發 PUT。
+
+
+## QUIC Helper 診斷
+
+執行 `MS-SFTP-MTSG-QUIC.exe --version` 可直接看到 IPC、支援的 API 與診斷版本。指令不需要 Go，也不會連線。1.9.0.1 Helper 顯示 `MS-SFTP-MTSG-QUIC 1.9.0.1 IPC=1 API=v1,v2 DIAG=1`；GUI 會先檢查版本。
+
+狀態記錄會顯示安全的診斷代碼，例如 `DNS_FAILED`、`QUIC_HANDSHAKE_TIMEOUT` 或 `TLS_PIN_MISMATCH`。直接執行 Helper 時，診斷寫到 stderr，原本的 HTTP 回應仍從 stdout 讀取。如用無效 Data Token 測試並收到 HTTP 401，代表已取得 HTTP 回應。診斷不會輸出 URL、Token 或憑證指紋。

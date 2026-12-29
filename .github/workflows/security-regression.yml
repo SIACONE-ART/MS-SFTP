@@ -89,6 +89,17 @@ jobs:
           dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:CliBuild=true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$cli"
           if ($LASTEXITCODE -ne 0) { throw "CLI publish failed: $LASTEXITCODE" }
           ./scripts/Verify-PeArchitecture.ps1 -Path (Join-Path $cli 'MS-SFTP-cli.exe') -Architecture '${{ matrix.arch }}' -Subsystem Console
+          ./scripts/Test-InstallLayout.ps1 -PublishDir $out
+
+      - name: QUIC helper version and diagnostics smoke test
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $helper = Join-Path $env:RUNNER_TEMP 'check-${{ matrix.rid }}/MS-SFTP-MTSG-QUIC.exe'
+          $version = & ./installer/Get-ReleaseVersion.ps1
+          $actual = & $helper --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne "MS-SFTP-MTSG-QUIC $version IPC=1 API=v1,v2 DIAG=1") { throw 'Incorrect QUIC helper version' }
+          & ./scripts/Test-MtsgHelper.ps1 -Path $helper
 
       - name: CLI console smoke test
         if: matrix.arch == 'x64'

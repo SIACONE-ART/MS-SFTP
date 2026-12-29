@@ -6,7 +6,7 @@
 
 MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳輸、MTSG（HTTP/3／QUIC）雙向分片傳輸，以及 FTP／FTPS 和 WebDAV（SMB 暫停支援）。介面使用獨立的連線、本機、遠端、傳輸狀態與紀錄視窗。
 
-目前原始碼版本為 **1.9.0.0**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/SIACONE-ART/MS-SFTP/releases)。
+目前原始碼版本為 **1.9.0.1**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/SIACONE-ART/MS-SFTP/releases)。
 
 - 視窗吸附：將標題列拖到另一個 MS-SFTP 視窗或已吸附組合外側邊緣，放開滑鼠後自動排列；按住 Alt 放開可略過吸附。拖離組合時恢復吸附前的尺寸；3 窗組合可由第四窗補成 2 × 2 格子。
 
@@ -43,6 +43,26 @@ MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳
 5. 首次 SFTP 連線請透過可信管道核對主機指紋。雙端點各自核對，已儲存指紋變更時會拒絕連線。
 
 Windows 版本與架構範圍見 [Windows 相容性](docs/WINDOWS-COMPATIBILITY.md)。安裝程式最低要求 Windows 10 build 17763（版本 1809）；這是技術安裝門檻，不代表該版本的所有 Windows Edition 都在 Microsoft .NET 10 正式支援範圍內。
+
+### 1.9.0.1 安裝目錄
+
+```text
+MS SFTP (x64)/
+  bin/
+    MS-SFTP-MTSG-QUIC.exe
+    cli/                       CLI 與其 .NET Runtime
+  core/
+    MS-SFTP.exe                GUI 與其 .NET Runtime
+  data/
+    transfer-limits.example.json
+  i18n/
+    README.txt                 語言資源仍內嵌
+  LICENSE
+```
+
+由舊版平面目錄首次升級時，先退出並使用原本的解除安裝程式，再安裝新版，或選擇新的安裝目錄。新版安裝程式不會自行刪除舊目錄。使用者登入資料、語言、設定和快取仍留在原本的位置（預設 `%LOCALAPPDATA%\MS-SFTP`）；安裝資料夾中的 data 僅提供範例設定。自 1.9.0.1 起使用新版開始功能表／桌面捷徑；自訂捷徑與 CLI 腳本需更新路徑。
+
+MTSG 連線失敗時，紀錄會顯示固定錯誤代碼。參見 [QUIC 診斷](docs/MTSG-QUIC-DIAGNOSTICS.md)。
 
 ## 日常操作
 
@@ -83,11 +103,12 @@ dotnet run --project MS-SFTP.csproj -c Release
 
 ```powershell
 dotnet publish MS-SFTP.csproj -c Release -r win-x64 --self-contained true -o .\bin\release-bundle
+./scripts/Build-MtsgQuic.ps1 -OutputDir .\bin\release-bundle -Architecture x64
 dotnet publish MS-SFTP.csproj -c Release -r win-x64 --self-contained true -p:CliBuild=true -o .\bin\release-bundle\cli
 .\bin\release-bundle\cli\MS-SFTP-cli.exe --help
 ```
 
-保留完整 publish 目錄（含 cli 子目錄）。安裝版 CLI 位於安裝資料夾的 cli 子目錄，預設不修改 PATH。可依目標架構改用 `win-x86` 或 `win-arm64`。自包含發行包含 .NET Runtime，仍需要 WebView2 Runtime。
+保留完整 publish 目錄（含 cli 子目錄）。安裝版 CLI 位於安裝資料夾的 bin/cli 子目錄，預設不修改 PATH。可依目標架構改用 `win-x86` 或 `win-arm64`。自包含發行包含 .NET Runtime，仍需要 WebView2 Runtime。
 
 ## 專案結構
 

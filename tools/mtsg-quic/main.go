@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -112,44 +113,45 @@ func run() error {
 	input := bufio.NewReaderSize(os.Stdin, 8192)
 	line, err := input.ReadSlice('\n')
 	if err != nil {
-		return err
+		return requestFormat
 	}
+	line = bytes.TrimPrefix(line, []byte{0xef, 0xbb, 0xbf})
 	var q request
 	if err = json.Unmarshal(line, &q); err != nil {
-		return err
+		return requestFormat
 	}
 	pin, err := hex32(q.Pin)
 	if err != nil {
-		return err
+		return requestPin
 	}
 	u, err := url.Parse(q.URL)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
-		return errors.New("invalid origin")
+		return requestURL
 	}
 	pair := q.Method == "POST" && (u.EscapedPath() == "/v1/pair/request" || u.EscapedPath() == "/v1/pair/result")
 	if !pair {
 		if _, err = hex32(q.Token); err != nil {
-			return err
+			return requestToken
 		}
 	}
 	isV2, part := v2Route(q.Method, u.Path)
 	if isV2 && u.EscapedPath() != u.Path {
-		return errors.New("noncanonical v2 route")
+		return requestRoute
 	}
 	isFile := strings.HasPrefix(u.Path, "/v1/files/") && len(u.Path) > len("/v1/files/") && !strings.ContainsAny(strings.TrimPrefix(u.Path, "/v1/files/"), "/\\")
 	if pair {
 		if q.Token != "" || q.Digest != "" || q.Length <= 0 || q.Length > 4096 {
-			return errors.New("invalid pairing request")
+			return requestBody
 		}
 	} else if !isV2 && (q.Method != "GET" && q.Method != "PUT" || !isFile && u.Path != "/v1/files" && u.Path != "/v1/probe") {
-		return errors.New("invalid route")
+		return requestRoute
 	}
 	var rangeFirst, rangeLast int64
 	if q.Range != "" {
 		var ok bool
 		rangeFirst, rangeLast, ok = byteRange(q.Range)
 		if !ok || q.Method != "GET" || !isFile {
-			return errors.New("invalid byte interval")
+			return requestBody
 		}
 	}
 	var body io.Reader
@@ -162,10 +164,10 @@ func run() error {
 			limit = maxPart
 		}
 		if !(isFile || part) || q.Length < 0 || q.Length > limit || part && q.Length == 0 {
-			return errors.New("invalid upload")
+			return requestBody
 		}
 		if _, err = hex32(q.Digest); err != nil {
-			return err
+			return requestBody
 		}
 		if q.Length == 0 {
 			body = http.NoBody
@@ -175,27 +177,34 @@ func run() error {
 		}
 	} else if isV2 && q.Method == "POST" && (u.Path == "/v2/uploads" || u.Path == "/v2/downloads") {
 		if q.Length <= 0 || q.Length > 4096 || q.Digest != "" {
-			return errors.New("invalid session creation")
+			return requestBody
 		}
 		counted = &countedReader{r: io.LimitReader(input, q.Length)}
 		body = counted
 	} else {
 		if q.Length != 0 || q.Digest != "" {
-			return errors.New("invalid body")
+			return requestBody
 		}
 		if q.Method == "POST" {
 			body = http.NoBody
 		}
 	}
+	var tlsFailure atomic.Value
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true, VerifyConnection: func(cs tls.ConnectionState) error {
 		if len(cs.PeerCertificates) == 0 {
-			return errors.New("missing certificate")
+			tlsFailure.Store(certificateMissing)
+			return certificateMissing
 		}
 		cert := cs.PeerCertificates[0]
 		now := time.Now()
 		sum := sha256.Sum256(cert.Raw)
-		if now.Before(cert.NotBefore) || now.After(cert.NotAfter) || subtle.ConstantTimeCompare(sum[:], pin) != 1 {
-			return errors.New("certificate pin or validity mismatch")
+		if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+			tlsFailure.Store(certificateDate)
+			return certificateDate
+		}
+		if subtle.ConstantTimeCompare(sum[:], pin) != 1 {
+			tlsFailure.Store(certificatePin)
+			return certificatePin
 		}
 		return nil
 	}}
@@ -233,14 +242,17 @@ func run() error {
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return err
+		if code, ok := tlsFailure.Load().(diagnostic); ok {
+			return code
+		}
+		return transportDiagnostic(err, pair)
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 200 && res.StatusCode < 300 && counted != nil && counted.count.Load() != q.Length {
-		return errors.New("early upload response")
+		return responseStream
 	}
 	if (!pair && res.ProtoMajor != 3) || res.Header.Get("Content-Encoding") != "" {
-		return errors.New("unexpected protocol or encoding")
+		return responseProtocol
 	}
 	limit := maxFile
 	if !isFile || q.Method == "PUT" {
@@ -254,24 +266,24 @@ func run() error {
 	}
 	// Never stream an unbounded response, even for errors.
 	if res.ContentLength > limit {
-		return errors.New("response too large")
+		return responseSize
 	}
 	contentRange := ""
 	if q.Range != "" {
 		if res.StatusCode == http.StatusOK {
-			return errors.New("server ignored byte interval")
+			return responseRange
 		}
 		if res.StatusCode == http.StatusPartialContent {
 			values := res.Header.Values("Content-Range")
 			if len(values) != 1 {
-				return errors.New("missing or ambiguous content range")
+				return responseRange
 			}
 			start, last, total := int64(-1), int64(-1), int64(-1)
 			n, err := fmt.Sscanf(values[0], "bytes %d-%d/%d", &start, &last, &total)
 			wantLast := min(rangeLast, total-1)
 			if err != nil || n != 3 || start != rangeFirst || last != wantLast || last < start ||
 				total <= 0 || total > maxFile || res.ContentLength != last-start+1 || values[0] != fmt.Sprintf("bytes %d-%d/%d", start, last, total) {
-				return errors.New("response byte interval mismatch")
+				return responseRange
 			}
 			contentRange = values[0]
 			limit = res.ContentLength
@@ -288,15 +300,34 @@ func run() error {
 	}
 	n, err := io.Copy(os.Stdout, io.LimitReader(res.Body, limit+1))
 	if err != nil {
-		return err
+		return responseStream
 	}
 	if n > limit || res.ContentLength >= 0 && n != res.ContentLength {
-		return errors.New("response length mismatch")
+		return responseStream
 	}
 	return nil
 }
+
+// Identifies the IPC protocol and capabilities without a network request.
+const helperVersion = "MS-SFTP-MTSG-QUIC 1.9.0.1 IPC=1 API=v1,v2 DIAG=1"
+
 func main() {
-	if run() != nil {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println(helperVersion)
+		return
+	}
+	var err error
+	if len(os.Args) == 1 {
+		err = run()
+	} else {
+		err = requestFormat
+	}
+	if err != nil {
+		var code diagnostic
+		if !errors.As(err, &code) || descriptions[code] == "" {
+			code = responseStream
+		}
+		fmt.Fprintf(os.Stderr, "MTSG-DIAG %s\n%s\n", code, descriptions[code])
 		os.Exit(1)
 	}
 }

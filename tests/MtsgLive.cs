@@ -36,6 +36,24 @@ internal static partial class Program
         using var response = await helper.SendAsync(request, stop.Token);
         Check(response.StatusCode == HttpStatusCode.NoContent, "Go QUIC helper probe failed");
         Console.WriteLine("PASS Go QUIC helper");
+        using (var wrongPin = new HttpClient(new MtsgQuicBridge(new byte[32])))
+        using (var bad = new HttpRequestMessage(HttpMethod.Get, new Uri(pairing.Origin, "/v1/probe")))
+        {
+            bad.Headers.Authorization = new("Bearer", profile.Password);
+            try
+            {
+                using var ignored = await wrongPin.SendAsync(bad, stop.Token);
+                throw new Exception("Wrong certificate pin accepted");
+            }
+            catch (MtsgHelperException ex)
+            {
+                Check(ex.Message.Contains("[TLS_PIN_MISMATCH]", StringComparison.Ordinal), ex.Message);
+                Check(!ex.Message.Contains(profile.Password, StringComparison.Ordinal) &&
+                      !ex.Message.Contains(pairing.Origin.Authority, StringComparison.Ordinal), "Diagnostic leaked credentials or endpoint");
+            }
+        }
+        Console.WriteLine("PASS safe TLS pin diagnostic");
+
         async Task<string> ReadRange(long first, long last)
         {
             using var segment = new HttpRequestMessage(HttpMethod.Get, new Uri(pairing.Origin, "/v1/files/interop.txt"))

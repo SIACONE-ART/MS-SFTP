@@ -58,7 +58,7 @@ internal sealed partial class MainForm : GlassForm
         windowSnap=new WindowSnapManager(()=>nativeExportInProgress||closing,
             f=>{if(ReferenceEquals(f,this))autoFitConsole=false;});
         windowSnap.Attach(this);
-        Text = "MS SFTP · Multi-Stream SFTP Client v1.9.0.0";
+        Text = "MS SFTP · Multi-Stream SFTP Client v1.9.0.1";
         Icon = AppIcon;
         Width = 940; Height = 285; MinimumSize = new Size(530, 220); StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(view);ActiveControl=view;
@@ -381,7 +381,7 @@ internal sealed partial class MainForm : GlassForm
             var action = Str(e,"action");
             if(!AllowedAction(id,action)){Log(I18n.F("已拒絕未授權的介面操作：{0}",id),"warn");return;}
             if(e.TryGetProperty("paths",out var requested)&& (requested.ValueKind!=JsonValueKind.Array||requested.GetArrayLength()>4096))throw new IOException(I18n.T("選取檔案數超過安全限制。"));
-            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.9.0.0 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
+            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.9.0.1 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
             if(exitRequested)return;
             if(nativeExportInProgress){
                 if(action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));
@@ -547,6 +547,7 @@ internal sealed partial class MainForm : GlassForm
             To("connection",Pack("notice",new {message=I18n.T("配對已取消或逾時。")}));return;
         }
         catch(UnauthorizedAccessException){throw new IOException(I18n.T("服務端已拒絕配對。"));}
+        catch(MtsgHelperException){throw;}
         catch(Exception){throw new IOException(I18n.T("配對失敗，請確認簡單碼、服務端視窗與 TCP 連線。"));}
         finally {pairing=false;cancellation=null;SetBusy(false);}
         To("connection",Pack("paired",new {profile.Host,profile.Port}));

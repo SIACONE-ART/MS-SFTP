@@ -1,3 +1,10 @@
+## 1.9.0.1 — Structured installation and QUIC diagnostics
+
+- Install GUI and its runtime in `core/`, QUIC helper in `bin/`, CLI and its runtime in `bin/cli/`, example configuration in `data/` and an explanation of embedded language resources in `i18n/`.
+- Keep portable publish layout and per-user settings unchanged. The first upgrade from a flat installation requires normal uninstall or a different destination; never recursively delete a previous installation.
+- Verify the helper version and protocol before sending any request; fail closed on missing or mismatched helpers. Return fixed diagnostic codes for invalid input, DNS, timeouts, certificate pin/validity, transport and response failures without logging raw endpoints, tokens or paths.
+- Add install-layout, version, diagnostic-code and non-disclosure regression checks. MTSG v2 transfer and TLS validation rules remain unchanged.
+
 ## 1.9.0.0 — MTSG v2 bidirectional segmented transfers
 
 - Negotiate MTSG v2 capabilities over pinned HTTP/3; retain v1 interoperability, MTSG1 approval pairing, and Windows Go QUIC helper support.

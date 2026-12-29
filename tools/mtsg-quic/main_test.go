@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package main
 
-import "testing"
+import (
+    "context"
+    "errors"
+    "fmt"
+    "net"
+    "syscall"
+    "testing"
+)
 
 func TestV2Route(t *testing.T) {
  id:="0123456789abcdef0123456789abcdef"
@@ -52,4 +59,20 @@ func TestExistingByteRanges(t *testing.T) {
   first,last,ok:=byteRange(tc.value)
   if ok!=tc.ok||ok&&(first!=tc.first||last!=tc.last){t.Errorf("%s: got (%d,%d,%v)",tc.value,first,last,ok)}
  }
+}
+
+func TestDiagnosticContract(t *testing.T) {
+    for _, tc := range []struct{err error; pair bool; want diagnostic}{
+        {fmt.Errorf("wrapped: %w", certificatePin), false, certificatePin},
+        {fmt.Errorf("wrapped: %w", &net.DNSError{Err:"fixture", Name:"private.example"}), false, "DNS_FAILED"},
+        {context.DeadlineExceeded, false, "QUIC_TIMEOUT"},
+        {context.DeadlineExceeded, true, "TCP_TIMEOUT"},
+        {syscall.ECONNREFUSED, false, "UDP_REFUSED"},
+        {syscall.ECONNREFUSED, true, "TCP_REFUSED"},
+        {errors.New("private transport details"), false, "QUIC_TRANSPORT"},
+        {errors.New("private transport details"), true, "TCP_TRANSPORT"},
+    } {
+        got := transportDiagnostic(tc.err,tc.pair)
+        if got != tc.want || descriptions[got] == "" { t.Fatalf("classification %s, want %s",got,tc.want) }
+    }
 }

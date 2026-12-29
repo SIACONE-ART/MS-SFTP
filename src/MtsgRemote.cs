@@ -59,7 +59,7 @@ internal sealed class MtsgRemote : RemoteConnection
         token=p.Password;
         if(fixture!=null){client=new HttpClient(fixture){Timeout=Timeout.InfiniteTimeSpan};return;}
         if(forceHelper||!OperatingSystem.IsWindowsVersionAtLeast(10,0,20348)||!QuicConnection.IsSupported){
-            if(!File.Exists(MtsgQuicBridge.Executable))throw new PlatformNotSupportedException("MTSG QUIC helper is missing. Build or install MS-SFTP-MTSG-QUIC.exe next to MS-SFTP.exe. Other protocols remain available.");
+            if(!File.Exists(MtsgQuicBridge.Executable))throw new MtsgHelperException("MTSG QUIC [HELPER_MISSING]: "+I18n.T("MTSG_QUIC_HELPER_MISSING"));
             Backend="Go QUIC / HTTP/3";
             client=new HttpClient(new MtsgQuicBridge(pin)){Timeout=Timeout.InfiniteTimeSpan};
             return;

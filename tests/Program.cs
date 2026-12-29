@@ -38,6 +38,7 @@ internal static partial class Program
             TransferBudget.Load(root);
             Test("bridge permission matrix",Bridge);
             Test("MTSG pairing contract",PairingContract);
+            Test("MTSG helper installation layout and diagnostics",MtsgHelperLayout);
             Test("MTSG portable names, listing and certificate pin",MtsgPolicy);
             Test("MTSG v2 capabilities, receipts and upload recovery",MtsgV2);
             Test("MTSG v2 downloads, source identity and safe commit",MtsgDownloadV2);
@@ -90,6 +91,23 @@ internal static partial class Program
             Test("WebDAV diagnostics and upload pacing",DavDiagnostics);
         } finally { try { Directory.Delete(root,true); } catch(Exception e){failed++;Console.WriteLine("FAIL scratch cleanup: "+e.Message);} }
         Console.WriteLine($"{passed} passed, {failed} failed");return failed==0?0:1;
+    }
+    static void MtsgHelperLayout()
+    {
+        var install=Path.Combine(root,"layout");
+        var core=Path.Combine(install,"core");
+        Directory.CreateDirectory(core);
+        Check(MtsgQuicBridge.ResolveExecutable(core)==Path.Combine(core,MtsgQuicBridge.FileName),"Portable core-named folder");
+        File.WriteAllText(Path.Combine(core,".ms-sftp-layout"),"MS-SFTP-layout-v1");
+        File.WriteAllText(Path.Combine(core,MtsgQuicBridge.FileName),"old helper must not be used");
+        Check(MtsgQuicBridge.ResolveExecutable(core)==Path.Combine(install,"bin",MtsgQuicBridge.FileName),"Installed path must not fall back");
+        Check(MtsgQuicBridge.MatchesVersion(MtsgQuicBridge.ExpectedVersion),"Matching version");
+        Check(!MtsgQuicBridge.MatchesVersion("MS-SFTP-MTSG-QUIC 1.9.0.0 IPC=1 API=v1,v2 DIAG=1"),"Old helper rejected");
+        Check(!MtsgQuicBridge.MatchesVersion(MtsgQuicBridge.ExpectedVersion+" extra"),"Malformed version rejected");
+        Check(MtsgQuicBridge.Explain("MTSG-DIAG DNS_FAILED").Message.Contains("[DNS_FAILED]") &&
+              MtsgQuicBridge.Explain("MTSG-DIAG TLS_PIN_MISMATCH").Message.Contains("[TLS_PIN_MISMATCH]"),"Diagnostic contract");
+        Check(MtsgQuicBridge.Explain("untrusted-secret-fixture").Message.Contains("[UNKNOWN_FAILURE]") &&
+              !MtsgQuicBridge.Explain("MTSG-DIAG untrusted-secret-fixture").Message.Contains("untrusted-secret-fixture"),"Unknown diagnostics must not expose payload");
     }
     sealed class PairFixture(string final):System.Net.Http.HttpMessageHandler
     {
@@ -917,7 +935,7 @@ internal static partial class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.9.0.0 已啟動").Contains("1.9.0.0"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.9.0.1 已啟動").Contains("1.9.0.1"),locale); }
         I18n.Set(root,"zh-TW");
     }
     static void SavedProfiles()

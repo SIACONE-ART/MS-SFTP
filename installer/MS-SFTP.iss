@@ -36,7 +36,7 @@ ArchitecturesInstallIn64BitMode={#Allowed}
 OutputDir={#OutputDir}
 OutputBaseFilename=MS-SFTP-v{#AppVersion}-{#TargetArch}-Setup
 SetupIconFile=..\Assets\MS-SFTP.ico
-UninstallDisplayIcon={app}\MS-SFTP.exe
+UninstallDisplayIcon={app}\core\MS-SFTP.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -52,11 +52,11 @@ Source: "{#Bootstrapper}"; DestName: "WebView2Bootstrapper.exe"; Flags: dontcopy
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\MS SFTP"; Filename: "{app}\MS-SFTP.exe"
-Name: "{autodesktop}\MS SFTP ({#ArchLabel})"; Filename: "{app}\MS-SFTP.exe"; Tasks: desktopicon
+Name: "{group}\MS SFTP"; Filename: "{app}\core\MS-SFTP.exe"
+Name: "{autodesktop}\MS SFTP ({#ArchLabel})"; Filename: "{app}\core\MS-SFTP.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\MS-SFTP.exe"; Description: "Launch MS SFTP"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\core\MS-SFTP.exe"; Description: "Launch MS SFTP"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 const
@@ -81,6 +81,13 @@ var
   ExitCode: Integer;
 begin
   Result := '';
+  { One-time migration: do not overwrite or recursively delete a legacy
+    installation. Require its normal uninstaller or a different folder. }
+  if FileExists(ExpandConstant('{app}\MS-SFTP.exe')) then
+  begin
+    Result := 'This folder contains the old flat MS SFTP installation. Close and uninstall the previous version, then install again, or choose a new folder. User settings are stored separately.';
+    Exit;
+  end;
   if WebViewInstalled then Exit;
   if SuppressibleMsgBox('Microsoft Edge WebView2 Runtime is required. Install it now? An internet connection is needed.',
       mbConfirmation, MB_YESNO, IDYES) <> IDYES then
