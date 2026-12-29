@@ -37,6 +37,7 @@ internal static partial class Program
             File.WriteAllText(Path.Combine(root,"transfer-limits.json"),"""{"MinimumFreeBytes":0,"MaximumFileBytes":4096,"MaximumDirectoryEntries":4,"MaximumDragCacheBytes":8192}""");
             TransferBudget.Load(root);
             Test("bridge permission matrix",Bridge);
+            Test("workspace name, limit, removal and shared host key policy",Workspaces);
             Test("MTSG pairing contract",PairingContract);
             Test("MTSG helper installation layout and diagnostics",MtsgHelperLayout);
             Test("MTSG portable names, listing and certificate pin",MtsgPolicy);
@@ -906,9 +907,30 @@ internal static partial class Program
             Check(plan.Bounds.Values.All(r=>work.Contains(r))&&!plan.Bounds[1].IntersectsWith(plan.Bounds[2]),"all sides");
         }
     }
+    static void Workspaces()
+    {
+        Check(WorkspacePolicy.Maximum==8,"bounded workspace count");
+        Check(WorkspacePolicy.ValidateName("  NAS  ",[])=="NAS","trim name");
+        Reject<ArgumentException>(()=>WorkspacePolicy.ValidateName("nas",["NAS"]));
+        Reject<ArgumentException>(()=>WorkspacePolicy.ValidateName(" ",[]));
+        Reject<ArgumentException>(()=>WorkspacePolicy.ValidateName(new string('a',49),[]));
+        Reject<ArgumentException>(()=>WorkspacePolicy.ValidateName("a\u202eb",[]));
+        Reject<ArgumentException>(()=>WorkspacePolicy.ValidateName("a\nb",[]));
+        Check(!WorkspacePolicy.CanRemove(1,false)&&!WorkspacePolicy.CanRemove(2,true)&&WorkspacePolicy.CanRemove(2,false),"last and busy guards");
+        string dir=Path.Combine(root,"workspace-trust");Directory.CreateDirectory(dir);
+        const string a="[a.example]:22",b="[b.example]:22";
+        Check(KnownHostStore.Get(dir,a)=="","unknown pin");
+        KnownHostStore.Confirm(dir,a,"pin-a",true);
+        KnownHostStore.Confirm(dir,b,"pin-b",true);
+        Check(KnownHostStore.Get(dir,a)=="pin-a"&&KnownHostStore.Get(dir,b)=="pin-b","merge distinct pins");
+        Reject<IOException>(()=>KnownHostStore.Confirm(dir,a,"changed",true));
+        Reject<IOException>(()=>KnownHostStore.Confirm(dir,a,"changed",false));
+        KnownHostStore.Confirm(dir,"[c.example]:22","once",false);
+        Check(KnownHostStore.Get(dir,a)=="pin-a"&&KnownHostStore.Get(dir,"[c.example]:22")=="","preserve pins and trust-once");
+    }
     static void Bridge()
     {
-        var expected=new Dictionary<string,string[]> { ["connection"]=["cancelPair","connect","chooseKey","disconnect","language","toggle","draftProtocol","selectProfile","forget","layout","downloadUrl","theme"], ["advanced"]=["advancedApply","advancedReset","networkDiscover","networkProbe"], ["url"]=["directDownload","cancel"], ["local"]=["manage","local","selection","nativeDrag","upload","download","preview"], ["remote"]=["manage","remote","selection","nativeDrag","upload","download","pickUpload","saveDownload","externalDrop","dropError","preview"], ["preview"]=["closePreview","mediaReady","mediaRejected"], ["transfer"]=["cancel","resetConnections","skipVerification"], ["logs"]=[] };
+        var expected=new Dictionary<string,string[]> { ["connection"]=["cancelPair","connect","chooseKey","disconnect","language","toggle","draftProtocol","selectProfile","forget","layout","downloadUrl","theme"], ["workspaces"]=["workspaceCreate","workspaceRename","workspaceFocus","workspaceDelete","workspaceRefresh"], ["advanced"]=["advancedApply","advancedReset","networkDiscover","networkProbe"], ["url"]=["directDownload","cancel"], ["local"]=["manage","local","selection","nativeDrag","upload","download","preview"], ["remote"]=["manage","remote","selection","nativeDrag","upload","download","pickUpload","saveDownload","externalDrop","dropError","preview"], ["preview"]=["closePreview","mediaReady","mediaRejected"], ["transfer"]=["cancel","resetConnections","skipVerification"], ["logs"]=[] };
         var actions=expected.Values.SelectMany(x=>x).Append("ready").Append("unknown").Distinct();
         foreach(var pair in expected)foreach(var action in actions)Check(MainForm.AllowedAction(pair.Key,action)==(action=="ready"||pair.Value.Contains(action)),pair.Key+":"+action);
         Check(!MainForm.AllowedAction("unknown","download"),"unknown window");
@@ -935,7 +957,7 @@ internal static partial class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.9.0.1 已啟動").Contains("1.9.0.1"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.9.1.0 已啟動").Contains("1.9.1.0"),locale); }
         I18n.Set(root,"zh-TW");
     }
     static void SavedProfiles()

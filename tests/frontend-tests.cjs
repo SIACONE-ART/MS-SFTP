@@ -61,7 +61,7 @@ for(const id of ['secondaryHost','secondaryPort','proxyKind','proxyHost','proxyP
 assert.match(html,/data-open="advanced"/);
 const header=html.slice(html.indexOf('<header class="app-header">'),html.indexOf('</header>'));
 assert.ok(header.includes('class="window-launchers"'));
-assert.deepEqual([...header.matchAll(/data-open="([^"]+)"/g)].map(m=>m[1]),['local','remote','transfer','logs','advanced']);
+assert.deepEqual([...header.matchAll(/data-open="([^"]+)"/g)].map(m=>m[1]),['local','remote','transfer','logs','advanced','workspaces']);
 console.log('PASS advanced settings placement and header launcher order');
 // Optional route fields must not veto independent transfer preferences.
 const portNodes=Object.fromEntries(['advancedApply','advancedNotice','secondaryHost','secondaryPort','proxyKind','proxyHost','proxyPort','proxyUser','proxyPassword'].map(id=>[id,{value:'',textContent:'',valid:true,checkValidity(){return this.valid;}}]));
@@ -306,7 +306,7 @@ console.log('PASS four mutually exclusive transfer views, live worker updates an
 const controlNodes=new Map(['resetConnections','skipVerification','speed','progress','percent'].map(id=>[id,{disabled:true,textContent:''}]));
 const controlMessages=[];
 const controlCtx=vm.createContext({assert,$:id=>controlNodes.get(id),send:(action,data)=>controlMessages.push({action,...data}),messages:controlMessages,t:k=>k,statusText:k=>k,renderTraffic:()=>{},renderWorkerRows:()=>{},renderVerification:()=>{},renderPaths:()=>{}});
-vm.runInContext('let lastStats=null;'+extract('let skipArmed=null;','function setTransferView(')+extract('function renderStats(','bridge?.addEventListener')+`
+vm.runInContext('let lastStats=null;'+extract('let skipArmed=null;','function setTransferView(')+extract('function renderStats(','// The management bridge')+`
 const packet=(controlId,canReset,canSkip)=>({controlId,canReset,canSkip,speed:0,percent:100,phase:'Validating',workers:[]});
 renderStats(packet('one',true,false));$('resetConnections').onclick();
 assert.equal(messages[0].controlId,'one');assert.equal($('resetConnections').disabled,true);
@@ -390,3 +390,34 @@ state={busy:true,cancellable:true,cancelId:'other'};$('pairCancel').onclick();as
 resetPair();pairUI();assert.ok($('pairRow').hidden&&!$('loginFields').hidden);
 `,pairCtx);
 console.log('PASS MTSG pairing code isolation and scoped cancellation');
+
+// Workspace controls cannot target a row by position or render a workspace name as markup.
+assert.match(html,/data-window="workspaces"/);
+assert.match(html,/id="workspaceName" maxlength="48"/);
+assert.ok(src.includes("case 'workspaces':if(nativeWindow==='workspaces')renderWorkspaces(data)"));
+const workspaceNodes={};
+function wsNode(tag){return {tag,children:[],dataset:{},value:'',textContent:'',disabled:false,append(...els){this.children.push(...els);},replaceChildren(){this.children=[];},setAttribute(){},querySelector(name){return this.children.flatMap(x=>x.children).find(x=>x.tag===name);}};}
+const wsMessages=[];
+const wsCtx=vm.createContext({assert,document:{createElement:wsNode},nativeWindow:'workspaces',lastWorkspaces:null,$:id=>workspaceNodes[id]??=wsNode(id),t:(k,...a)=>k.replace(/\{(\d+)\}/g,(_,i)=>a[i]),send:(action,data)=>wsMessages.push({action,...data}),messages:wsMessages});
+vm.runInContext(src.slice(src.indexOf('function renderWorkspaces('),src.indexOf("bridge?.addEventListener('message'"))+
+`
+const a={id:'a-id',name:'<img onerror=evil>',status:'未連線',protocol:'',canRemove:false};
+const b={id:'b-id',name:'NAS',status:'已連線',protocol:'mtsg',canRemove:true};
+renderWorkspaces({currentId:'a-id',list:{items:[a,b],limit:8,canCreate:true}});
+assert.equal($('workspaceCount').textContent,'目前工作區：2 / 8');
+assert.equal($('workspaceRows').children[0].children[0].children[0].value,a.name);
+assert.equal($('workspaceRows').children[0].children[3].children[2].disabled,true);
+$('workspaceRows').children[1].children[3].children[0].onclick();
+assert.equal(messages[0].id,'b-id');assert.equal(messages[0].action,'workspaceFocus');
+$('workspaceRows').children[1].children[0].children[0].value='new';
+renderWorkspaces({currentId:'a-id',list:{items:[b,a],limit:8,canCreate:false}});
+assert.equal($('workspaceRows').children[0].children[0].children[0].value,'new');
+$('workspaceRows').children[0].children[3].children[1].onclick();
+assert.equal(messages[1].id,'b-id');assert.equal(messages[1].name,'new');
+assert.equal($('workspaceCreate').disabled,true);
+$('workspaceRows').children[0].children[3].children[2].onclick();
+assert.equal(messages[2].id,'b-id');assert.equal(messages[2].action,'workspaceDelete');
+$('workspaceName').value='other';$('workspaceCreate').onclick();assert.equal(messages[3].action,'workspaceCreate');
+assert.equal(messages[3].name,'other');
+`,wsCtx);
+console.log('PASS workspace manager identity, safe text, live count, edit retention and removal controls');

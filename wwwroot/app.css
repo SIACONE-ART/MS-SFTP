@@ -266,3 +266,16 @@ body[data-native="connection"] #keyFields[hidden]{display:none!important}
 
 #pairRow label,#pairCode{flex:1;min-width:0}
 #pairRow[hidden],#pairModeLabel[hidden],#loginFields[hidden],#pairCancel[hidden]{display:none!important}
+
+/* Independent workspace management uses the same native window palette. */
+.workspace-manager{display:flex;flex-direction:column;gap:10px;overflow:auto;padding:12px}
+.workspace-toolbar,.workspace-edit{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.workspace-edit label{flex:1;min-width:150px}
+.workspace-edit input{width:100%;margin-top:4px}
+.workspace-list{overflow:auto;min-height:100px}
+.workspace-list table{width:100%;min-width:510px;border-collapse:collapse}
+.workspace-list th,.workspace-list td{padding:8px 5px;text-align:left;border-bottom:1px solid var(--border)}
+.workspace-list td:first-child{min-width:135px}
+.workspace-list input{width:100%;min-width:100px}
+.workspace-list small{display:block;opacity:.8;margin-top:3px}
+.workspace-actions button{margin:2px;white-space:nowrap}

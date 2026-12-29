@@ -34,7 +34,6 @@ internal sealed partial class MainForm : GlassForm
     readonly System.Windows.Forms.Timer timer = new() { Interval = 500 };
     readonly JsonSerializerOptions json = new(JsonSerializerDefaults.Web);
     readonly string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MS-SFTP");
-    Dictionary<string, string> pins = new(StringComparer.OrdinalIgnoreCase);
     ServerSettings? settings;
     string localDir = "", remoteDir = "";
     List<Entry> locals = [], remotes = [];
@@ -52,13 +51,13 @@ internal sealed partial class MainForm : GlassForm
     internal sealed record Options(int Up, int Down, int Chunk, bool Verify, bool Adaptive, bool ServerHash, bool Resume=false,bool Pack=false,bool AutoHash=false);
     internal record Job(string Local, string Remote, bool Directory=false, bool FolderBatch=false, IReadOnlyList<FolderTransfer.Item>? Packed=null,long Size=-1,bool Overwrite=false);
 
-    public MainForm()
+    internal MainForm(WorkspaceContext manager,string name,bool restoreSavedLogin)
     {
-        I18n.Load(dataDir);
+        this.manager=manager;this.restoreSavedLogin=restoreSavedLogin;WorkspaceName=name;
         windowSnap=new WindowSnapManager(()=>nativeExportInProgress||closing,
             f=>{if(ReferenceEquals(f,this))autoFitConsole=false;});
         windowSnap.Attach(this);
-        Text = "MS SFTP · Multi-Stream SFTP Client v1.9.0.1";
+        Text = "MS SFTP · "+WorkspaceName+" · v1.9.1.0";
         Icon = AppIcon;
         Width = 940; Height = 285; MinimumSize = new Size(530, 220); StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(view);ActiveControl=view;
@@ -66,7 +65,7 @@ internal sealed partial class MainForm : GlassForm
         ResizeEnd+=(_,_)=>{resizingConsole=false;if(Height!=consoleResizeStartHeight)autoFitConsole=false;FitConsole();};
         Shown += async (_, _) => await Initialize();
         InitializeTray();
-        timer.Tick += (_, _) => { if (!nativeExportInProgress) { PollTrayExit(); if(!closing){FlushLogs(); TickStats(); RefreshCache(); PollTheme();} } };
+        timer.Tick += (_, _) => { if (!manager.NativeDragActive) { PollTrayExit(); if(!closing){FlushLogs(); TickStats(); RefreshCache(); PollTheme(); manager.Publish();} } };
         FormClosing += MainClosing;
         FormClosed += (_, _) => DisposeTray();
         Disposed += (_, _) => {DisposeTray();timer.Dispose();};
@@ -90,22 +89,19 @@ internal sealed partial class MainForm : GlassForm
         try
         {
             Directory.CreateDirectory(dataDir);
-            TransferBudget.Load(dataDir);
-            try{var saved=UserSettingsStore.Load(dataDir);advanced=saved.Advanced;currentOptions=saved.Options;selectedLoginId=saved.LastId;lastDownloadDirectory=saved.LastDownloadDirectory;lastUploadDirectory=saved.LastUploadDirectory;}
+            try{if(restoreSavedLogin){var saved=UserSettingsStore.Load(dataDir);advanced=saved.Advanced;currentOptions=saved.Options;selectedLoginId=saved.LastId;lastDownloadDirectory=saved.LastDownloadDirectory;lastUploadDirectory=saved.LastUploadDirectory;}}
             catch(Exception ex){EnqueueLog(I18n.T("無法讀取儲存的登入資料：")+ex.Message,"error");}
             // Run before any drag sessions can start. Other running instances hold leases.
             try { int removed=await Task.Run(()=>{Cache.EnsureRoot();return Cache.Sweep(TransferBudget.CacheTtl);});
                 if(removed>0)EnqueueLog(I18n.F("已清理 {0} 個過期拖曳暫存工作階段。",removed),"info"); }
             catch(Exception ex){EnqueueLog(I18n.T("暫存清理失敗：")+ex.Message,"warn");}
-            var pinFile = Path.Combine(dataDir, "known-hosts.json");
-            if (File.Exists(pinFile)) pins = new Dictionary<string, string>(JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(pinFile)) ?? new(), StringComparer.OrdinalIgnoreCase);
             environment = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(dataDir, "WebView2"));
             EnqueueLog(I18n.F("執行環境：WebView2 {0} · .NET {1}",environment.BrowserVersionString,System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription),"info");
             await InitView(view, "connection");
             RefreshCache(true);
         }
         catch (Exception ex) { if(!exitRequested&&!closing)MessageBox.Show(this, I18n.T("無法初始化 WebView2 或信任資料：\n") + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
-        finally { initializing=false;if(!closing)timer.Start(); }
+        finally { initializing=false;if(!closing){timer.Start();manager.Publish();} }
     }
     string Page(string id) => Origin + "index.html?window=" + id;
     async Task InitView(WebView2 web, string id)
@@ -138,7 +134,7 @@ internal sealed partial class MainForm : GlassForm
         if(type=="log") { logs.Add(payload); if(logs.Count>5000) logs.RemoveAt(0); }
         foreach(var id in readyWindows.ToArray()) if(CanReceive(id,type)) To(id,payload);
     }
-    static bool CanReceive(string id,string type)=>id=="preview"?type is "language" or "theme":type switch {
+    static bool CanReceive(string id,string type)=>id is "preview" or "workspaces"?type is "language" or "theme":type switch {
         "log"=>id=="logs", "job" or "stats"=>id=="transfer",
         "cache" or "windows" or "clearPassword" or "profiles" or "newProfile" or "profile" or "forgot" or "keySelected"=>id=="connection",
         "advanced" or "advancedStatus" or "networkDiagnostics"=>id=="advanced", "urlOptions" or "urlProxy" or "urlNotice" or "urlAccepted"=>id=="url", "clearSavedLogin"=>id=="connection", _=>true
@@ -181,10 +177,9 @@ internal sealed partial class MainForm : GlassForm
     void PublishWindows()=>Send("windows",windows.ToDictionary(x=>x.Key,x=>x.Value.Form.Visible));
     async Task Toggle(string id,bool showOnly=false)
     {
-        if(exitRequested||id is not ("local" or "remote" or "transfer" or "logs" or "advanced" or "url" or "preview")||(id=="url"&&busy&&!directUrlActive)) return;
+        if(exitRequested||id is not ("local" or "remote" or "transfer" or "logs" or "advanced" or "url" or "preview" or "workspaces")||(id=="url"&&busy&&!directUrlActive)) return;
         if(windows.TryGetValue(id,out var existing)) { if(existing.Form.Visible&&!showOnly) existing.Form.Hide(); else {existing.Form.Show(); if(existing.Form.WindowState==FormWindowState.Minimized) existing.Form.WindowState=FormWindowState.Normal; existing.Form.Activate();if(id=="advanced"){PublishAdvanced();State();}if(id=="url"&&!directUrlActive)PublishUrlOptions();if(id=="preview")PublishPreview();} PublishWindows(); return; }
-        var title=id switch {"local"=>I18n.T("本機 Local"),"remote"=>I18n.T("遠端 Remote"),"transfer"=>I18n.T("傳輸狀態 Transfer"),"advanced"=>I18n.T("進階設定"),"url"=>I18n.T("從 URL 下載"),"preview"=>I18n.T("快速預覽"),_=>I18n.T("狀態記錄 Session Log")};
-        var f=new GlassForm {Text="MS SFTP · "+title, Width=id=="preview"?840:id=="logs"?750:650, Height=id=="preview"?620:id=="logs"?350:id=="url"?365:500,MinimumSize=new Size(330,220),StartPosition=FormStartPosition.WindowsDefaultLocation,ShowInTaskbar=true};
+        var f=new GlassForm {Text=WorkspaceTitle(id), Width=id=="workspaces"?760:id=="preview"?840:id=="logs"?750:650, Height=id=="workspaces"?440:id=="preview"?620:id=="logs"?350:id=="url"?365:500,MinimumSize=new Size(330,220),StartPosition=FormStartPosition.WindowsDefaultLocation,ShowInTaskbar=true};
         f.Icon=AppIcon;windowSnap.Attach(f);
         var web=new WebView2 {Dock=DockStyle.Fill,TabIndex=0,DefaultBackgroundColor=AppTheme.Shell}; f.Controls.Add(web); f.ActiveControl=web;
         // An actual WinForms OLE drop target, independent of the WebView2 renderer.
@@ -205,7 +200,7 @@ internal sealed partial class MainForm : GlassForm
         void Preview(DragEventArgs e)
         {
             bool allowed=(e.AllowedEffect&DragDropEffects.Copy)!=0 && (CanInternalNativeDrop(side) ||
-                (!nativeExportInProgress && side=="remote" && Connected&&!busy&&e.Data?.GetDataPresent(DataFormats.FileDrop)==true));
+                (!manager.NativeDragActive && side=="remote" && Connected&&!busy&&e.Data?.GetDataPresent(DataFormats.FileDrop)==true));
             // Never ask Explorer to delete its files. The backend owns all deletion.
             e.Effect=allowed?DragDropEffects.Copy:DragDropEffects.None;
             strip.BackColor=allowed?AppTheme.DropSurface:AppTheme.Strip;
@@ -243,6 +238,7 @@ internal sealed partial class MainForm : GlassForm
         To(id,Pack("language",I18n.Payload()));
         To(id,Pack("theme",AppTheme.Payload()));
         if(id=="preview"){PublishPreview();return;}
+        if(id=="workspaces"){manager.Publish(true);return;}
         To(id,Pack("init",new {dragToken=(id is "local" or "remote")?dragToken:"",options=currentOptions}));
         foreach(var (type,value) in snapshots) if(CanReceive(id,type))To(id,value);
         if(id is "local" or "remote"){bool local=id=="local";To(id,PackPane(local));}
@@ -284,7 +280,7 @@ internal sealed partial class MainForm : GlassForm
     {
         try{
             var data=UserSettingsStore.Load(dataDir);
-            if(initialize)selectedLoginId=data.LastId;
+            if(initialize&&restoreSavedLogin)selectedLoginId=data.LastId;
             var found=data.Profiles.FirstOrDefault(p=>p.Id==selectedLoginId);
             if(found==null)selectedLoginId=null;
             PublishProfiles(data);
@@ -362,6 +358,7 @@ internal sealed partial class MainForm : GlassForm
     static Options ReadOptions(JsonElement e) => new(Int(e,"up",1,64), Int(e,"down",1,64), Int(e,"chunk",1,256), e.GetProperty("verify").GetBoolean(),e.TryGetProperty("adaptive",out var a)&&a.GetBoolean(),e.TryGetProperty("serverHash",out var h)&&h.GetBoolean(),e.TryGetProperty("resume",out var r)&&r.GetBoolean(),e.TryGetProperty("pack",out var p)&&p.GetBoolean(),e.TryGetProperty("autoHash",out var ah)&&ah.GetBoolean());
     internal static bool AllowedAction(string id,string action)=>action=="ready"||(id switch {
         "connection"=>action is "cancelPair" or "connect" or "chooseKey" or "disconnect" or "language" or "toggle" or "draftProtocol" or "selectProfile" or "forget" or "layout" or "downloadUrl" or "theme",
+        "workspaces"=>action is "workspaceCreate" or "workspaceRename" or "workspaceFocus" or "workspaceDelete" or "workspaceRefresh",
         "advanced"=>action is "advancedApply" or "advancedReset" or "networkDiscover" or "networkProbe",
         "url"=>action is "directDownload" or "cancel",
         "local"=>action is "manage" or "local" or "selection" or "nativeDrag" or "upload" or "download" or "preview",
@@ -372,6 +369,7 @@ internal sealed partial class MainForm : GlassForm
     async void Receive(string id, CoreWebView2WebMessageReceivedEventArgs args)
     {
         if (closing||args.Source != Page(id)) return;
+        bool tracked=id!="workspaces";if(tracked)pendingBridgeOperations++;
         try
         {
             string raw=args.WebMessageAsJson;
@@ -381,18 +379,19 @@ internal sealed partial class MainForm : GlassForm
             var action = Str(e,"action");
             if(!AllowedAction(id,action)){Log(I18n.F("已拒絕未授權的介面操作：{0}",id),"warn");return;}
             if(e.TryGetProperty("paths",out var requested)&& (requested.ValueKind!=JsonValueKind.Array||requested.GetArrayLength()>4096))throw new IOException(I18n.T("選取檔案數超過安全限制。"));
-            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.9.0.1 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
+            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.9.1.0 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
             if(exitRequested)return;
-            if(nativeExportInProgress){
-                if(action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));
+            if(manager.NativeDragActive){
+                if(nativeExportInProgress&&action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));
                 return;
             }
+            if(id=="workspaces"){ManageWorkspace(action,e);return;}
             if(action=="layout" && id=="connection") {
                 if(readyWindows.Contains(id)&&e.TryGetProperty("height",out var h)&&h.ValueKind==JsonValueKind.Number&&h.TryGetInt32(out int height)&&height is >= 1 and <= 4096){consoleContentHeight=height;FitConsole();}
                 return;
             }
             if(action=="theme" && id=="connection"){
-                try{AppTheme.Set(dataDir,Str(e,"mode"));ApplyTheme();}
+                try{AppTheme.Set(dataDir,Str(e,"mode"));manager.ApplyTheme();}
                 catch(Exception){Log(I18n.T("無法儲存主題設定。"),"error");To(id,Pack("theme",AppTheme.Payload()));}
                 return;
             }
@@ -400,9 +399,7 @@ internal sealed partial class MainForm : GlassForm
                 if(busy) {To(id,Pack("language",I18n.Payload()));return;}
                 try { I18n.Set(dataDir,Str(e,"locale")); }
                 catch(Exception ex) { Log(I18n.T("無法儲存語言設定：")+ex.Message,"error");To(id,Pack("language",I18n.Payload()));return; }
-                RefreshTrayStatus();RefreshCaptionLanguage();foreach(var (key,w) in windows){w.Form.Text="MS SFTP · "+I18n.T(key switch {"local"=>"本機 Local","remote"=>"遠端 Remote","transfer"=>"傳輸狀態 Transfer","advanced"=>"進階設定","url"=>"從 URL 下載","preview"=>"快速預覽",_=>"狀態記錄 Session Log"});if(w.Form is GlassForm shell)shell.RefreshCaptionLanguage();}
-                foreach(var (key,label) in dropStrips) label.Text=I18n.T(key=="remote"?"原生拖放區 · 拖入上傳 / Shift 確認移動":"原生拖放區 · 拖入遠端檔案 / 保留來源");
-                UpdateExportControls(); Send("language",I18n.Payload());Log(I18n.T("語言已變更。"));return;
+                manager.ApplyLanguage();Log(I18n.T("語言已變更。"));return;
             }
             if(action=="selection" && id is ("local" or "remote")){SetSelection(id,e);return;}
             if(action=="nativeDrag" && id is ("local" or "remote")){RequestRowDrag(id,e);return;}
@@ -479,7 +476,8 @@ internal sealed partial class MainForm : GlassForm
                     await ExternalDrop(files,WantsMove(e)); break;
             }
         }
-        catch (Exception ex) { if(id=="advanced")To(id,Pack("advancedStatus",new {message=ex.Message})); Log(ex.Message,"error"); }
+        catch (Exception ex) { if(id=="advanced")To(id,Pack("advancedStatus",new {message=ex.Message})); if(id=="workspaces")To(id,Pack("workspaceNotice",new {message=SecurityHardening.Visible(ex.Message)}));else Log(ex.Message,"error"); }
+        finally{if(tracked)pendingBridgeOperations--;}
     }
     internal static void CheckPaneBudget(IReadOnlyList<Entry> entries)
     {
@@ -515,13 +513,6 @@ internal sealed partial class MainForm : GlassForm
         return (actual,entries);
     }
     void SetRemote((string Path,List<Entry> Entries) r) { CheckPaneBudget(r.Entries); ClearExportSelection("remote"); remoteDir=r.Path; remotes=r.Entries; PublishPane(false); }
-    void SavePin(string key,string fingerprint)
-    {
-        var updated = new Dictionary<string,string>(pins,StringComparer.OrdinalIgnoreCase) { [key] = fingerprint };
-        string path = Path.Combine(dataDir,"known-hosts.json"), tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try { File.WriteAllText(tmp,JsonSerializer.Serialize(updated,json)); File.Move(tmp,path,true); pins=updated; }
-        finally { if (File.Exists(tmp)) File.Delete(tmp); }
-    }
     async Task PairMtsg(string code)
     {
         MtsgPairing pair;
@@ -590,7 +581,7 @@ internal sealed partial class MainForm : GlassForm
         if(protocol!="sftp") { await ConnectAlternate(profile,remember);return; }
         if (host.Length==0 || user.Length==0) throw new ArgumentException(I18n.T("請填入 Host 和 User。"));
         string key=$"[{host.ToLowerInvariant()}]:{port}";
-        var s = new ServerSettings(host,port,user,password,pins.GetValueOrDefault(key) ?? "",proxy,KeyPath:keyPath);
+        var s = new ServerSettings(host,port,user,password,KnownHostStore.Get(dataDir,key),proxy,KeyPath:keyPath);
         SetBusy(true); Log(I18n.F("連線至 {0}:{1} …", host, port));
         try
         {
@@ -604,13 +595,13 @@ internal sealed partial class MainForm : GlassForm
                 if (choice==DialogResult.Cancel) { Log(I18n.T("已拒絕未驗證的 Host Key。"),"warn"); return; }
                 s=s with { Fingerprint=ex.Observed };
                 result=await Task.Run(()=>ReadRemote(s,"."));
-                if (choice==DialogResult.Yes) SavePin(key,s.Fingerprint);
+                KnownHostStore.Confirm(dataDir,key,s.Fingerprint,choice==DialogResult.Yes);
                 Log(choice==DialogResult.Yes ? I18n.T("已儲存 SSH Host Key。") : I18n.T("僅此次工作階段信任 SSH Host Key。"));
             }
             if(exitRequested)return;
             if(secondary.Length>0){
                 string secondaryKey=$"[{secondary.ToLowerInvariant()}]:{secondaryPort}";
-                var candidate=s with {Host=secondary,Port=secondaryPort,Fingerprint=pins.GetValueOrDefault(secondaryKey)??""};
+                var candidate=s with {Host=secondary,Port=secondaryPort,Fingerprint=KnownHostStore.Get(dataDir,secondaryKey)};
                 try {
                     await Task.Run(()=>{using var c=candidate.Connect();});
                 }
@@ -623,7 +614,7 @@ internal sealed partial class MainForm : GlassForm
                     if(choice==DialogResult.Cancel){Log(I18n.T("已拒絕未驗證的 Host Key。"),"warn");return;}
                     candidate=candidate with {Fingerprint=ex.Observed};
                     await Task.Run(()=>{using var c=candidate.Connect();});
-                    if(choice==DialogResult.Yes)SavePin(secondaryKey,candidate.Fingerprint);
+                    KnownHostStore.Confirm(dataDir,secondaryKey,candidate.Fingerprint,choice==DialogResult.Yes);
                     Log(I18n.T(choice==DialogResult.Yes?"已儲存 SSH Host Key。":"僅此次工作階段信任 SSH Host Key。"));
                 }
                 // Independent host keys authenticate each endpoint. Storage equivalence
@@ -633,6 +624,8 @@ internal sealed partial class MainForm : GlassForm
                 s=s with {SecondaryHost=secondary,SecondaryPort=secondaryPort,SecondaryFingerprint=candidate.Fingerprint};
                 Log(I18n.F("SFTP secondary endpoint: {0}",secondary+":"+secondaryPort));
             }
+            KnownHostStore.Confirm(dataDir,key,s.Fingerprint,false);
+            if(s.SecondaryHost.Length>0)KnownHostStore.Confirm(dataDir,$"[{s.SecondaryHost.ToLowerInvariant()}]:{s.SecondaryPort}",s.SecondaryFingerprint,false);
             CheckPaneBudget(result.Entries); settings=s; SetRemote(result); SaveLogin(profile,remember); Send("clearPassword",new {}); Log(I18n.F("已連線：{0}:{1} · {2}", host, port, s.Fingerprint),"ok");
         }
         finally { SetBusy(false); }

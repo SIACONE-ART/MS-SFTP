@@ -27,7 +27,7 @@ internal sealed partial class MainForm
     long lastCacheRefresh;
     void RefreshCache(bool force=false)
     {
-        if(closing||cacheRefreshRunning||nativeExportInProgress)return;
+        if(closing||exitRequested||cacheRefreshRunning||manager.NativeDragActive||InteractionBlocked)return;
         long now=System.Diagnostics.Stopwatch.GetTimestamp();
         if(!force&&System.Diagnostics.Stopwatch.GetElapsedTime(lastCacheRefresh,now)<TimeSpan.FromSeconds(5))return;
         lastCacheRefresh=now;cacheRefreshRunning=true;
@@ -79,13 +79,13 @@ internal sealed partial class MainForm
     }
     void RequestRowDrag(string side,JsonElement e)
     {
-        if(busy||nativeExportInProgress||(side=="remote"&&!Connected))return;
+        if(exitRequested||busy||manager.NativeDragActive||(side=="remote"&&!Connected))return;
         SetSelection(side,e);
         var paths=Selection(side).ToArray();
         if(paths.Length==0)return;
         // Leave the WebView message callback before entering OLE's nested message loop.
         BeginInvoke(new Action(()=>{
-            if(busy||nativeExportInProgress||!Selection(side).SequenceEqual(paths)||(GetAsyncKeyState(1)&0x8000)==0){Log(I18n.T("原生拖曳未開始：滑鼠已放開或選取已變更。"),"warn");return;}
+            if(exitRequested||busy||manager.NativeDragActive||!Selection(side).SequenceEqual(paths)||(GetAsyncKeyState(1)&0x8000)==0){Log(I18n.T("原生拖曳未開始：滑鼠已放開或選取已變更。"),"warn");return;}
             try{ReleaseCapture();BeginNativeExport(windows[side].Form,side,side=="remote"&&RemotePrepared);}catch(Exception ex){Log(I18n.T("原生拖出失敗：")+ex.Message,"error");}
         }));
     }
@@ -174,7 +174,7 @@ internal sealed partial class MainForm
     }
     async Task PrepareRemoteExport()
     {
-        if (exitRequested || busy || nativeExportInProgress || !Connected) return;
+        if (exitRequested || busy || manager.NativeDragActive || !Connected) return;
         if(RemotePrepared){UpdateExportControls();return;}
         var selected = Selection("remote").ToArray();
         if (selected.Length == 0) return;
@@ -204,7 +204,7 @@ internal sealed partial class MainForm
     }
     void BeginNativeExport(Control control, string side, bool usePrepared)
     {
-        if(exitRequested||busy||nativeExportInProgress)return;
+        if(exitRequested||busy||manager.NativeDragActive)return;
         var entries=(side=="remote"?remotes:locals).Where(x=>Selection(side).Contains(x.Path)&&!x.Directory&&x.Regular).ToArray();
         if(entries.Length==0)return;
         if(side=="remote"&&!Connected)return;
@@ -244,7 +244,7 @@ internal sealed partial class MainForm
             var pending=pendingNativeDrop;pendingNativeDrop=null;
             // Publish queued COM logs only once the OLE call and callback have unwound.
             BeginInvoke(new Action(FlushLogs));
-            if(accepted && pending is {} job)BeginInvoke(new Action(async ()=>{try{if(!busy&&Connected)await TransferJobs(job.Jobs,job.Up,currentOptions,job.Move);}catch(Exception ex){Log(ex.Message,"error");}}));
+            if(accepted && pending is {} job)BeginInvoke(new Action(async ()=>{try{if(!exitRequested&&!busy&&Connected)await TransferJobs(job.Jobs,job.Up,currentOptions,job.Move);}catch(Exception ex){Log(ex.Message,"error");}}));
         }
     }
 }

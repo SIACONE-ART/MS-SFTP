@@ -18,7 +18,7 @@ internal sealed partial class MainForm
         trayMenu.Items.Add(new ToolStripSeparator());
         foreach(var (id,label) in new (string,string)[]{
             ("local","本機 Local"),("remote","遠端 Remote"),("transfer","傳輸狀態 Transfer"),
-            ("logs","狀態記錄 Session Log"),("advanced","進階設定"),("url","從 URL 下載")})
+            ("logs","狀態記錄 Session Log"),("advanced","進階設定"),("workspaces","工作區管理"),("url","從 URL 下載")})
         {
             var item=new ToolStripMenuItem{Tag=label};
             item.Click+=async (_,_)=>{
@@ -30,7 +30,7 @@ internal sealed partial class MainForm
         }
         trayMenu.Items.Add(new ToolStripSeparator());
         var hide=TrayItem("隱藏所有視窗",HideWorkspace);
-        var exit=TrayItem("退出 MS-SFTP",RequestTrayExit);
+        var exit=TrayItem("退出此工作區",RequestTrayExit);
         trayMenu.Items.Add(hide);
         trayMenu.Items.Add(exit);
         trayMenu.Opening+=(_,e)=>{
@@ -43,7 +43,7 @@ internal sealed partial class MainForm
                 if(key=="從 URL 下載")item.Enabled&=!busy||directUrlActive;
             }
             hide.Enabled=!exitRequested&&!initializing&&!InteractionBlocked;
-            exit.Text=I18n.T(exitRequested?"正在等待退出…":"退出 MS-SFTP");
+            exit.Text=I18n.T(exitRequested?"正在等待退出…":"退出此工作區");
             exit.Enabled=!exitRequested&&!exitConfirmation&&!InteractionBlocked;
         };
         trayIcon=new NotifyIcon{Icon=AppIcon,Text="MS-SFTP",ContextMenuStrip=trayMenu,Visible=true};
@@ -68,7 +68,7 @@ internal sealed partial class MainForm
     {
         if(trayIcon==null)return;
         string status=I18n.T(exitRequested?"正在等待退出…":busy?"處理中":backgrounded?"背景執行中":"連線控制台");
-        string text="MS-SFTP · "+status;
+        string text="MS-SFTP · "+WorkspaceName+" · "+status;
         trayIcon.Text=text.Length<=63?text:text[..63];
     }
     void HideWorkspace()
@@ -119,8 +119,8 @@ internal sealed partial class MainForm
             RestoreWorkspace();
             exitConfirmation=true;
             DialogResult answer;
-            try{answer=MessageBox.Show(this,I18n.T("退出將取消可取消的工作，並等待目前 I/O 安全結束。確定退出？"),
-                I18n.T("退出 MS-SFTP"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2);}
+            try{answer=MessageBox.Show(this,I18n.T("退出此工作區將取消其可取消的工作，並等待目前 I/O 安全結束。確定退出？"),
+                I18n.T("退出此工作區"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2);}
             finally{exitConfirmation=false;}
             if(answer!=DialogResult.Yes)return;
         }
@@ -132,13 +132,13 @@ internal sealed partial class MainForm
     }
     void PollTrayExit()
     {
-        if(closing||!TrayLifecycle.CanFinishExit(exitRequested,busy||initializing||pendingWindowInitializations!=0,InteractionBlocked))return;
+        if(closing||!TrayLifecycle.CanFinishExit(exitRequested,WorkspacePending,InteractionBlocked))return;
         // Cancel/cleanup is cooperative. No cross-thread forced handle disposal.
         Close();
     }
     void MainClosing(object? sender,FormClosingEventArgs e)
     {
-        switch(TrayLifecycle.OnClose(e.CloseReason,exitRequested,busy||initializing||pendingWindowInitializations!=0,InteractionBlocked))
+        switch(TrayLifecycle.OnClose(e.CloseReason,exitRequested,WorkspacePending,InteractionBlocked))
         {
             case TrayCloseAction.Hide:
                 e.Cancel=true;
@@ -154,7 +154,7 @@ internal sealed partial class MainForm
         timer.Stop();
         try{cancellationScope.TryCancel(cancellationScope.Id);}
         catch(AggregateException){}
-        if(!busy&&!nativeExportInProgress&&!initializing&&pendingWindowInitializations==0)
+        if(!WorkspacePending&&!nativeExportInProgress)
         {
             ClosePreview();
             foreach(var w in windows.Values.ToArray())w.Form.Close();

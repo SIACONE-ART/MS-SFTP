@@ -1,3 +1,10 @@
+## 1.9.1.0 — Independent workspaces
+
+- Manage up to eight live workspaces within one GUI process, including background workspaces; create, list, rename, focus and safely close them through the workspace manager.
+- Keep connection drafts, live connections, file lists, transfer queues, previews and cancellation identities independent. New workspaces start disconnected with clean defaults. Saved profiles, language, theme and process-wide capacity limits remain shared.
+- Refuse manager removal of the last or active workspace; closing one leaves other workspaces running. Keep SSH host-key updates conflict-safe and merge the current trust store rather than overwriting it from stale workspace state.
+- Add four-locale management UI and workspace policy regression tests. No MTSG server update is required.
+
 ## 1.9.0.1 — Structured installation and QUIC diagnostics
 
 - Install GUI and its runtime in `core/`, QUIC helper in `bin/`, CLI and its runtime in `bin/cli/`, example configuration in `data/` and an explanation of embedded language resources in `i18n/`.

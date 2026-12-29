@@ -13,7 +13,7 @@ internal sealed partial class MainForm
         long now=Environment.TickCount64;
         if(now<nextThemePoll)return;
         nextThemePoll=now+1500;
-        if(AppTheme.Refresh())ApplyTheme();
+        if(AppTheme.Refresh())manager.ApplyTheme();
     }
     static void ApplyWebTheme(WebView2 web)
     {
@@ -28,7 +28,7 @@ internal sealed partial class MainForm
         catch(NotImplementedException){}
         catch(InvalidOperationException){}
     }
-    void ApplyTheme()
+    internal void ApplyTheme()
     {
         RefreshPalette();ApplyWebTheme(view);
         foreach(var (_,w) in windows){
