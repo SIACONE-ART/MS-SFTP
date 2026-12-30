@@ -37,6 +37,7 @@ internal static partial class Program
             File.WriteAllText(Path.Combine(root,"transfer-limits.json"),"""{"MinimumFreeBytes":0,"MaximumFileBytes":4096,"MaximumDirectoryEntries":4,"MaximumDragCacheBytes":8192}""");
             TransferBudget.Load(root);
             Test("bridge permission matrix",Bridge);
+            Test("file search filters, queue states and destinations",SearchQueue);
             Test("workspace name, limit, removal and shared host key policy",Workspaces);
             Test("MTSG pairing contract",PairingContract);
             Test("MTSG helper installation layout and diagnostics",MtsgHelperLayout);
@@ -370,7 +371,16 @@ internal static partial class Program
         Check(!SecurityHardening.ValidInternetZone("[ZoneTransfer]\nZoneId=3\nZoneId=3"),"duplicate key");
         Reject<IOException>(()=>SafeMove.RequireLocalDisk(@"\\server\share\file"));
         Reject<IOException>(()=>SafeMove.RequireLocalDisk(@"\\?\UNC\server\share\file"));
-        Reject<NotSupportedException>(()=>RemoteConnection.Create(new LoginProfile("smb","example.invalid",445,"","","share")));
+        var smb=new LoginProfile("smb","example.invalid",445,"","","share");
+        Check(MainForm.OptionalHash(true,false,true,true,false),"fresh Explorer export permits explicit skip");
+        Check(!MainForm.OptionalHash(false,false,true,false,false)&&!MainForm.OptionalHash(true,false,true,false,true)&&
+            !MainForm.OptionalHash(true,false,false,true,false)&&!MainForm.OptionalHash(true,true,false,false,false),"mandatory verification preserved");
+        Check(SmbRemote.Root(smb)==@"\\example.invalid\share","SMB root");
+        using(var direct=new SmbRemote(smb))Check(direct.Protocol=="smb","SMB construction requires no mapped drive");
+        Check(SmbRemote.Root(smb with {Host="192.0.2.1",Root="AmBC_00"})==@"\\192.0.2.1\AmBC_00","direct UNC");
+        foreach(var bad in new[]{"..","NUL","a/b","a:b","IPC$",@".\share"})Reject<ArgumentException>(()=>SmbRemote.Root(smb with {Root=bad}));
+        Reject<ArgumentException>(()=>SmbRemote.Root(smb with {Port=80}));
+        Reject<ArgumentException>(()=>SmbRemote.Root(smb with {Password="secret"}));
         foreach(string bad in new[]{"127.0.0.1","10.1.2.3","169.254.1.2","192.168.1.1","100.64.1.1","::1","fe80::1","fc00::1","::ffff:127.0.0.1"})
             Check(!HttpDirectDownload.PublicAddress(IPAddress.Parse(bad)),"private: "+bad);
         foreach(string good in new[]{"8.8.8.8","2606:4700::1"})
@@ -864,11 +874,15 @@ internal static partial class Program
     static void WindowSnapping()
     {
         var work=new System.Drawing.Rectangle(-1920,0,1920,1040);
+        var clamped=MainForm.FitToWorkArea(new System.Drawing.Rectangle(-320,860,200,150),new System.Drawing.Size(980,370),work);
+        Check(work.Contains(clamped)&&clamped.Size==new System.Drawing.Size(980,370),"fit near taskbar");
+        Check(MainForm.FitToWorkArea(clamped,new System.Drawing.Size(2400,1800),work)==work,"cap initial window at monitor");
         var a=new SnapLeaf(1,new System.Drawing.Size(330,220));
         var b=new SnapLeaf(2,new System.Drawing.Size(330,220));
         var c=new SnapLeaf(3,new System.Drawing.Size(330,220));
         var target=new System.Drawing.Rectangle(-1920,0,980,740);
         var dragged=new System.Drawing.Rectangle(-932,25,1000,740);
+        Check(WindowSnapManager.Contact(target,dragged).X==target.Right-1,"contact inside visible target edge");
         var near=WindowSnapLayout.Near(dragged,target,18);
         Check(near.HasValue&&near.Value.Side==SnapSide.Right,"right edge and negative monitor coordinates");
         var two=WindowSnapLayout.Insert(a,target,b,dragged,SnapSide.Right,work)!;
@@ -907,8 +921,30 @@ internal static partial class Program
             Check(plan.Bounds.Values.All(r=>work.Contains(r))&&!plan.Bounds[1].IntersectsWith(plan.Bounds[2]),"all sides");
         }
     }
+    static void SearchQueue()
+    {
+        var file=new MainForm.Entry("Music.WAV","/Music.WAV",false,12);
+        Check(MainForm.SearchMatches(file,"wav",false,false,true,false),"contains");
+        Check(!MainForm.SearchMatches(file,"wav",false,true,true,false),"match case");
+        Check(!MainForm.SearchMatches(file,"Music",true,false,true,false),"exact");
+        Check(!MainForm.SearchMatches(file,"",false,false,false,true),"file filter");
+        Check(!MainForm.SearchMatches(file with {Name="..",Directory=true},"",false,false,true,true),"ignore parent");
+        var item=new MainForm.Job(@"C:\Music.WAV",file.Path,Size:file.Size);
+        var up=new MainForm.Planned(item,true);
+        var down=new MainForm.Planned(item,false);
+        MainForm.UniqueDestinations([up,down]);
+        Reject<IOException>(()=>MainForm.UniqueDestinations([up,new MainForm.Planned(item with {Remote="/music.wav"},true)]));
+        Check(!up.ReturnToWaiting(),"waiting stays waiting");
+        up.Stage=MainForm.QueueStage.Done;
+        Check(!up.ReturnToWaiting(),"success never retried");
+        down.Stage=MainForm.QueueStage.Failed;down.Note="failed";
+        Check(down.ReturnToWaiting()&&down.Stage==MainForm.QueueStage.Waiting&&down.Note==""&&down.Item==item,"requeue only");
+    }
     static void Workspaces()
     {
+        Check(MainForm.TreeTrail("/data/音樂/錄音",false).Select(x=>x.Path).SequenceEqual(new[]{"/","/data","/data/音樂","/data/音樂/錄音"}),"remote folder tree");
+        Check(MainForm.TreeTrail(@"C:\Users\Music",true).Select(x=>x.Path).SequenceEqual(new[]{@"C:\",@"C:\Users",@"C:\Users\Music"}),"local folder tree");
+        Check(!MainForm.TreeTrail("",false).Any(),"disconnected tree");
         Check(WorkspacePolicy.Maximum==8,"bounded workspace count");
         Check(WorkspacePolicy.ValidateName("  NAS  ",[])=="NAS","trim name");
         Reject<ArgumentException>(()=>WorkspacePolicy.ValidateName("nas",["NAS"]));
@@ -957,7 +993,7 @@ internal static partial class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.9.1.0 已啟動").Contains("1.9.1.0"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.9.1.1 已啟動").Contains("1.9.1.1"),locale); }
         I18n.Set(root,"zh-TW");
     }
     static void SavedProfiles()
@@ -990,7 +1026,21 @@ internal static partial class Program
         Check(reopened.Profiles.Count==3,"saving advanced keeps logins");
         UserSettingsStore.Select(dir,bob.Id);
         Check(UserSettingsStore.Load(dir).LastId==bob.Id,"selection persisted");
+        var one=new SavedWorkspace("NAS",bob.Id,advanced,options);
+        var two=new SavedWorkspace("DAV",null,new(),options with {Down=4});
+        Check(WorkspacePolicy.StartupIndex([one,two])==0,"legacy settings open first only");
+        UserSettingsStore.SaveWorkspaces(dir,[one,two with {Startup=true}]);
+        var restoredRows=UserSettingsStore.Load(dir).Workspaces!;
+        Check(WorkspacePolicy.StartupIndex(restoredRows)==1&&restoredRows[0]==one,"remember last workspace without reordering");
+        Check(WorkspacePolicy.StartupIndex([one])==0,"removed preference falls back");
+        UserSettingsStore.SaveWorkspaces(dir,[one,two]);
+        Check(UserSettingsStore.Load(dir).Workspaces!.SequenceEqual(new[]{one,two}),"workspace round trip");
+        Reject<IOException>(()=>UserSettingsStore.SaveWorkspaces(dir,[one,one]));
+        Reject<IOException>(()=>UserSettingsStore.SaveWorkspaces(dir,[]));
         UserSettingsStore.Remove(dir,bob.Id);
+        Check(UserSettingsStore.Load(dir).Workspaces![0].LoginId==null,"forget profile clears workspace reference");
+        UserSettingsStore.SaveWorkspaces(dir,[two]);
+        Check(UserSettingsStore.Load(dir).Workspaces!.Single()==two,"removed workspace stays removed");
         var remaining=UserSettingsStore.Load(dir);
         Check(remaining.Profiles.Count==2&&remaining.LastId==null&&remaining.Advanced==advanced&&remaining.Options==options,"delete only selected login");
         Check(!Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(dir,"settings.dpapi"))).Contains("fixture-proxy-secret"),"encrypted proxy secret");

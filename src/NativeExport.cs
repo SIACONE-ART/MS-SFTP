@@ -123,6 +123,11 @@ internal sealed partial class MainForm
 
     void UpdateExportControls()
     {
+        if(relayButton is {IsDisposed:false} relay){
+            relay.Enabled=!queueMode&&RelayReady&&Selection("remote").Length==1;
+            relay.Text=I18n.T("跨工作區複製");
+            relay.Width=Math.Max(125,TextRenderer.MeasureText(relay.Text,relay.Font).Width+18);
+        }
         foreach (var (side, controls) in exportBars)
         {
             if (controls.Handle.IsDisposed) continue;
@@ -133,7 +138,7 @@ internal sealed partial class MainForm
             controls.Handle.Cursor = allowed ? Cursors.Hand : Cursors.Default;
             controls.Handle.Text = count == 0 ? I18n.T("選取檔案後，可拖出至檔案總管") : remote && !RemotePrepared
                 ? I18n.F("已選 {0} 個 · 拖出前將先安全暫存", count) : I18n.F("⠿ 拖出 {0} 個檔案至 Explorer（複製）", count);
-            if (controls.Prepare is { } b) { b.Enabled = !busy && !nativeExportInProgress && Connected && count > 0; b.Text=I18n.T("準備拖出"); b.Width=Math.Max(90,TextRenderer.MeasureText(b.Text,b.Font).Width+18); }
+            if (controls.Prepare is { } b) { b.Enabled = !queueMode && !busy && !nativeExportInProgress && Connected && count > 0; b.Text=I18n.T("準備拖出"); b.Width=Math.Max(90,TextRenderer.MeasureText(b.Text,b.Font).Width+18); }
             if (controls.Clear is { } clear) {clear.Enabled=!busy&&!nativeExportInProgress&&preparedFolder!=null;clear.Text=I18n.T("清除暫存");clear.Width=Math.Max(90,TextRenderer.MeasureText(clear.Text,clear.Font).Width+18);}
         }
     }
@@ -146,10 +151,25 @@ internal sealed partial class MainForm
         Button? prepare = null, clear = null;
         if (side == "remote")
         {
+            var relay=new Button{Dock=DockStyle.Right,Width=125,FlatStyle=FlatStyle.Flat,Text=I18n.T("跨工作區複製")};
+            AppTheme.ApplyButton(relay);
+            panel.Controls.Add(relay);relay.SendToBack();
+            relay.Click+=(_,_)=>ShowRelayTargets(relay);
+            relayButton=relay;
             prepare = new Button { Dock = DockStyle.Right, Width = 112, Text = I18n.T("準備拖出"), FlatStyle = FlatStyle.Flat,
                 BackColor = AppTheme.ButtonSurface, ForeColor = AppTheme.Ink };
             AppTheme.ApplyButton(prepare);
             panel.Controls.Add(prepare); prepare.SendToBack();
+            var choices=new ContextMenuStrip();
+            choices.Items.Add(I18n.T("完整回讀")).Click+=async (_,_)=>{
+                if(settings==null||busy||queueMode||RemotePrepared)return;
+                if(MessageBox.Show(form,I18n.T("此次拖出改用完整 SHA-256 回讀，將額外下載一次檔案。繼續？"),
+                    "SFTP",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                try{await PrepareRemoteExport(true);}catch(Exception ex){Log(ex.Message,"error");}
+            };
+            choices.Opening+=(_,e)=>e.Cancel=settings==null||busy||queueMode||RemotePrepared;
+            prepare.ContextMenuStrip=choices;
+            prepare.Disposed+=(_,_)=>choices.Dispose();
             prepare.Click += async (_, _) => { try { await PrepareRemoteExport(); } catch (Exception ex) { Log(I18n.T("準備拖出失敗：") + ex.Message, "error"); } };
             clear=new Button {Dock=DockStyle.Right,Width=90,Text=I18n.T("清除暫存"),FlatStyle=FlatStyle.Flat,
                 BackColor=AppTheme.ButtonSurface,ForeColor=AppTheme.Ink};
@@ -172,9 +192,9 @@ internal sealed partial class MainForm
         form.Controls.Add(panel); panel.SendToBack();
         UpdateExportControls();
     }
-    async Task PrepareRemoteExport()
+    async Task PrepareRemoteExport(bool readback=false)
     {
-        if (exitRequested || busy || manager.NativeDragActive || !Connected) return;
+        if (queueMode || exitRequested || busy || manager.NativeDragActive || !Connected) return;
         if(RemotePrepared){UpdateExportControls();return;}
         var selected = Selection("remote").ToArray();
         if (selected.Length == 0) return;
@@ -191,7 +211,8 @@ internal sealed partial class MainForm
         bool keep = false;
         try
         {
-            if (!await TransferJobs(jobs, false, currentOptions, export:true)) return;
+            var options=readback?currentOptions with {Verify=true,ServerHash=false,AutoHash=false}:currentOptions;
+            if (!await TransferJobs(jobs, false, options, export:true)) return;
             if (!selected.SequenceEqual(Selection("remote")) || !Connected) return;
             preparedRemote = selected; preparedFiles = jobs.Select(x => x.Local).ToArray(); preparedFolder=folder; keep = true;
             Log(I18n.T("拖出已準備完成：拖曳遠端窗口底部的粉色區域至 Explorer。"), "ok");
@@ -207,7 +228,7 @@ internal sealed partial class MainForm
         if(exitRequested||busy||manager.NativeDragActive)return;
         var entries=(side=="remote"?remotes:locals).Where(x=>Selection(side).Contains(x.Path)&&!x.Directory&&x.Regular).ToArray();
         if(entries.Length==0)return;
-        if(side=="remote"&&!Connected)return;
+        if(side=="remote"&&(queueMode||!Connected))return;
         nativeExportInProgress=true;activeNativeSide=side;activeNativeEntries=entries;pendingNativeDrop=null;
         UpdateExportControls();
         bool accepted=false;

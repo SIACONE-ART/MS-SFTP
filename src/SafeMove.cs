@@ -7,7 +7,7 @@ namespace MsSftp;
 
 // SFTP uploads only, after explicit trust confirmation. The same kernel file object
 // is used for all local reads and for deletion. Never reopen by pathname to delete.
-internal static class SafeMove
+internal static partial class SafeMove
 {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, EntryPoint="CreateFileW")]
     static extern SafeFileHandle Open(string path,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);

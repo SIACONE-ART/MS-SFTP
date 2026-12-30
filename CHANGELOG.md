@@ -1,3 +1,7 @@
+## 1.9.1.1 — SMB mapped-share preview
+
+- Windows mapped shares, single-item rename and deletion, empty directories, upload and download. No overwrite or recursive deletion. Requires Windows integration testing.
+
 ## 1.9.1.0 — Independent workspaces
 
 - Manage up to eight live workspaces within one GUI process, including background workspaces; create, list, rename, focus and safely close them through the workspace manager.

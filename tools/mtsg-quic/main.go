@@ -309,7 +309,7 @@ func run() error {
 }
 
 // Identifies the IPC protocol and capabilities without a network request.
-const helperVersion = "MS-SFTP-MTSG-QUIC 1.9.1.0 IPC=1 API=v1,v2 DIAG=1"
+const helperVersion = "MS-SFTP-MTSG-QUIC 1.9.1.1 IPC=1 API=v1,v2 DIAG=1"
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--version" {

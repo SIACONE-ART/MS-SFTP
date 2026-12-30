@@ -7,7 +7,7 @@ internal sealed partial class MainForm
     PaneClipboard? localClipboard,remoteClipboard;
     async Task ManageFiles(string side,JsonElement e)
     {
-        bool local=side=="local"; if(!local&&settings==null)throw new IOException(I18n.T("遠端檔案管理目前僅支援 SFTP。"));
+        bool local=side=="local"; if(!local&&settings==null&&alternate is not SmbRemote)throw new IOException(I18n.T("遠端檔案管理目前僅支援 SFTP。"));
         string op=Str(e,"op"), parent=local?localDir:remoteDir;
         var list=local?locals:remotes;
         var selected=e.GetProperty("paths").EnumerateArray().Select(p=>list.FirstOrDefault(x=>x.Path==p.GetString())??throw new IOException(I18n.T("檔案列表已變更，請重新選取。"))).Distinct().ToList();
@@ -25,6 +25,20 @@ internal sealed partial class MainForm
         if((op is "rename" or "mkdir")&&(!SafeWindowsName(name)||SecurityHardening.Suspicious(name)))throw new IOException(I18n.T("不安全的拖放來源。"));
         using var cts=new CancellationTokenSource(TransferBudget.JobDeadline);cancellation=cts;SetBusy(true);
         try{
+            if(!local&&alternate is SmbRemote smb){
+                if(op=="mkdir"){
+                    await Task.Run(()=>smb.CreateFolder(TransferEngine.JoinRemote(parent,name),cts.Token));
+                    return;
+                }
+                if(op is not ("rename" or "delete")||selected.Count!=1)throw new IOException("SMB: select one item");
+                var item=selected[0];
+                if(item.Path!=TransferEngine.JoinRemote(parent,item.Name))throw new IOException("Refresh SMB listing");
+                var snapshot=await Task.Run(()=>smb.Capture(item));
+                if(op=="delete"&&MessageBox.Show(this,I18n.T("永久刪除所選項目？僅允許空資料夾。")+"\n"+item.Path,Text,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                cts.Token.ThrowIfCancellationRequested();
+                await Task.Run(()=>smb.Change(item.Path,item.Directory,snapshot,op=="rename"?TransferEngine.JoinRemote(parent,name):null),cts.Token);
+                return;
+            }
             // Capture identities before a confirmation dialog or a deferred paste.
             Dictionary<string,SafeMove.Identity>? identities=null;
             if(local){
@@ -59,6 +73,12 @@ internal sealed partial class MainForm
                 {
                     var boundary=new CommitBoundary();boundary.Begin(ct);
                     try{operation();boundary.Confirm();}
+                    catch(Renci.SshNet.Common.SftpPermissionDeniedException ex) when(op=="delete"){
+                        throw new IOException(I18n.F("SFTP 拒絕刪除，權限不足：{0}",SecurityHardening.Visible(source)),ex);
+                    }
+                    catch(Exception ex) when(source==destination){
+                        throw new IOException(I18n.F("SFTP 操作結果未確認，請重新整理後檢查：{0}（{1}）",SecurityHardening.Visible(source),ex.GetType().Name),ex);
+                    }
                     catch(Exception ex){
                         Log(I18n.F("提交結果不明，請先檢查目的與暫存檔。目的：{0}；暫存：{1}",destination,source),"warn");
                         throw new IOException("Remote operation outcome uncertain; refresh before retrying.",ex);
@@ -67,7 +87,15 @@ internal sealed partial class MainForm
                 Check(parent,true);
                 using var parentHandle=local?SafeMove.OpenManagement(parent,true,false):null;
                 if(op=="mkdir"){var p=Join(name);Absent(p);if(local)FolderTransfer.MakeLocalDirectory(p);else MutateRemote(p,p,()=>c!.CreateDirectory(p));return;}
-                foreach(var x in selected){Check(x.Path,x.Directory);if(op!="delete")Absent(Join(op=="rename"?name:x.Name));}
+                foreach(var x in selected){
+                    Check(x.Path,x.Directory);
+                    if(op!="delete")Absent(Join(op=="rename"?name:x.Name));
+                    else if(!local&&x.Directory){
+                        VerifyRemote(x);
+                        if(FolderTransfer.RemoteEntries(c!,x.Path,ct).Any())
+                            throw new IOException(I18n.F("SFTP 資料夾非空，未送出刪除要求：{0}",SecurityHardening.Visible(x.Path)));
+                    }
+                }
                 foreach(var x in selected){
                     ct.ThrowIfCancellationRequested();
                     bool destructive=op is "delete" or "rename" || (op=="paste"&&clipboard!.Cut);
@@ -78,7 +106,7 @@ internal sealed partial class MainForm
                         else{var dest=Join(op=="rename"?name:x.Name);Absent(dest);Check(parent,true);SafeMove.RenameManagement(h,dest);}
                         continue;
                     }
-                    if(!local)VerifyRemote(x);
+                    if(!local&&op!="delete")VerifyRemote(x);
                     if(op=="delete"){var entry=VerifyRemote(x);MutateRemote(x.Path,x.Path,()=>entry.Delete());continue;}
                     var destination=Join(op=="rename"?name:x.Name);Absent(destination);
                     if(destructive)throw new IOException("Remote rename and cut/paste are temporarily disabled pending safe SFTP path handling.");

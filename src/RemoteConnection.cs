@@ -17,7 +17,7 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
 {
     protected LoginProfile Profile {get;}=profile;
     public string Protocol=>Profile.Protocol;
-    public static RemoteConnection Create(LoginProfile p){if(p.Protocol=="smb"&&p.Proxy!=null)throw new ArgumentException(I18n.T("此協定不支援所選 Proxy。"));return p.Protocol switch {"ftp" or "ftps"=>new FtpRemote(p),"smb"=>throw new NotSupportedException("SMB is temporarily disabled for security; use SFTP or WebDAV."),"http" or "https"=>new DavRemote(p),"mtsg"=>new MtsgRemote(p),_=>throw new ArgumentException(I18n.T("不支援的協定"))};}
+    public static RemoteConnection Create(LoginProfile p){if(p.Protocol=="smb"&&p.Proxy!=null)throw new ArgumentException(I18n.T("此協定不支援所選 Proxy。"));return p.Protocol switch {"ftp" or "ftps"=>new FtpRemote(p),"smb"=>new SmbRemote(p),"http" or "https"=>new DavRemote(p),"mtsg"=>new MtsgRemote(p),_=>throw new ArgumentException(I18n.T("不支援的協定"))};}
     protected static string Normalize(string path)
     {
         var parts=new List<string>();

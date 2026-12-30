@@ -95,6 +95,35 @@ internal sealed class WindowSnapManager(Func<bool> suspended,Action<GlassForm> o
         SnapSplit s=>s with {First=RefreshMinimum(s.First),Second=RefreshMinimum(s.Second)},
         _=>throw new InvalidOperationException()
     };
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr GetWindow(IntPtr hwnd,uint command);
+    internal static Point Contact(Rectangle area,Rectangle dragged)
+    {
+        int x=Math.Clamp(dragged.Left+dragged.Width/2,area.Left,area.Right-1);
+        int y=Math.Clamp(dragged.Top+dragged.Height/2,area.Top,area.Bottom-1);
+        return new Point(x,y);
+    }
+    // Keep candidate membership private to this controller. Reject a contact
+    // hidden by another workspace above it in the native Z order.
+    bool Exposed(Rectangle area,Rectangle dragged,Group? group,SnapNode root,GlassForm moving)
+    {
+        Point contact=Contact(area,dragged);
+        var target=group==null?forms[((SnapLeaf)root).Id]:
+            group.Bounds.Where(pair=>pair.Value.Contains(contact)).Select(pair=>forms[pair.Key]).FirstOrDefault();
+        if(target==null)return false;
+        var covers=Application.OpenForms.OfType<GlassForm>()
+            .Where(f=>f!=moving&&f!=target&&f.Visible&&f.IsHandleCreated&&!f.IsDisposed&&
+                f.WindowState!=FormWindowState.Minimized&&f.Bounds.Contains(contact))
+            .Select(f=>f.Handle).ToHashSet();
+        if(covers.Count==0)return true;
+        IntPtr window=target.Handle;
+        for(int i=0;i<1024;i++){
+            window=GetWindow(window,3); // GW_HWNDPREV
+            if(window==IntPtr.Zero)return true;
+            if(covers.Contains(window))return false;
+        }
+        return false;
+    }
     void OnDrop(int movingId,Rectangle start)
     {
         if(applying||suspended()||!forms.TryGetValue(movingId,out var moving))return;
@@ -124,7 +153,7 @@ internal sealed class WindowSnapManager(Func<bool> suspended,Action<GlassForm> o
         var leaf=new SnapLeaf(movingId,Minimum(moving));
         var desired=new Rectangle(dragged.Location,hadOriginal?preferred:moving.Size);
         foreach(var (root,area,group) in candidates){
-            if(!work.Contains(area))continue;
+            if(!work.Contains(area)||!Exposed(area,dragged,group,root,moving))continue;
             var fill=group==null?null:WindowSnapLayout.FillLane(root,area,leaf,dragged,threshold,work);
             if(fill is {} f&&(f.Distance<score||f.Distance==score&&!bestFill)){
                 best=f.Plan;oldGroup=group;score=f.Distance;bestFill=true;

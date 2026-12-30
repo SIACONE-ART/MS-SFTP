@@ -4,9 +4,9 @@
 
 **Multi-Stream File Transfer · Windows · .NET 10 · WebView2**
 
-MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳輸、MTSG（HTTP/3／QUIC）雙向分片傳輸，以及 FTP／FTPS 和 WebDAV（SMB 暫停支援）。介面使用獨立的連線、本機、遠端、傳輸狀態與紀錄視窗。
+MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳輸、MTSG（HTTP/3／QUIC）雙向分片傳輸，以及 FTP／FTPS 和 WebDAV（SMB 直連預覽）。介面使用獨立的連線、本機、遠端、傳輸狀態與紀錄視窗。
 
-目前原始碼版本為 **1.9.1.0**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/SIACONE-ART/MS-SFTP/releases)。
+目前原始碼版本為 **1.9.1.1**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/SIACONE-ART/MS-SFTP/releases)。
 
 - 視窗吸附：將標題列拖到另一個 MS-SFTP 視窗或已吸附組合外側邊緣，放開滑鼠後自動排列；按住 Alt 放開可略過吸附。拖離組合時恢復吸附前的尺寸；3 窗組合可由第四窗補成 2 × 2 格子。
 
@@ -31,7 +31,7 @@ MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳
 - SFTP 單檔多 TCP、區塊重試、自適應連線及小檔案共享佇列。
 - HTTP(S) Direct Download：獨立 WebView2 URL 視窗，不需登入，支援強 ETag 驗證的 Range 多流及續傳；見 [HTTP Direct Download](docs/HTTP-DIRECT-1.6.md)。
 - MTSG（HTTP/3 / QUIC）：簡單碼核准配對或手動憑證指紋與 Data Token；支援 v2 的直連服務端可雙向分片傳輸，每檔最高 32 GiB、最多 8 個 Worker，強制分片與整檔 SHA-256。舊 v1 服務端維持單流 1 GiB；Windows 10 提供 Go QUIC 相容後端。見 [MTSG 1.9 使用指南](docs/MTSG-1.9.md)。
-- FTP／FTPS、WebDAV HTTP／HTTPS。WebDAV 支援小檔案並行；SMB 自 1.8.2.1 暫停支援。
+- FTP／FTPS、WebDAV HTTP／HTTPS。WebDAV 支援小檔案並行；SMB 預覽只適用於可信任、無其他寫入者的共享。不需映射磁碟機。透過 Windows 直接存取 UNC 共享，填 Host、445 和共享名稱，帳密留空。未驗證簽署和加密，路徑操作存在競態風險。
 - 遠端工具列可開啟 Windows 多檔上傳選擇器，或為選取的檔案開啟「另存新檔」。選取資料夾時可指定下載目的目錄。
 - 清單排序、欄寬調整、本機與 SFTP 檔案管理、目錄遞迴複製，以及 Explorer 拖放。
 - 符合條件的 SFTP 小檔案目錄可經明確授權使用 SSH Exec 封裝傳輸。下載暫存與拖出保留安全標記。
@@ -89,7 +89,7 @@ MTSG 連線失敗時，紀錄會顯示固定錯誤代碼。參見 [QUIC 診斷](
 | 下載斷點續傳 | 適用於符合條件的 SFTP 本機下載，續傳完成強制整檔驗證。 |
 | SSH Exec 封裝 | 預設關閉。只在信任且支援該功能的服務端啟用。 |
 
-下載不覆寫既有目的檔。Windows 目的地需支援 Zone.Identifier；無法標記時停止提交。含不可見格式或方向控制字元的檔名會被拒絕。SMB 暫停支援；本機面板不接受 UNC 或網路磁碟。FTP 與 HTTP WebDAV 會明文傳輸，優先使用加密協定。
+下載不覆寫既有目的檔。Windows 目的地需支援 Zone.Identifier；無法標記時停止提交。含不可見格式或方向控制字元的檔名會被拒絕。SMB 直連預覽；本機面板不接受 UNC 或網路磁碟。FTP 與 HTTP WebDAV 會明文傳輸，優先使用加密協定。
 
 登入資料儲存使用目前 Windows 使用者的 DPAPI。完整限制與安全測試見 [SECURITY-TESTS.md](SECURITY-TESTS.md)。本機資源限制可參考 [transfer-limits.example.json](transfer-limits.example.json)，設定檔位於 `%LOCALAPPDATA%\MS-SFTP\transfer-limits.json`。
 

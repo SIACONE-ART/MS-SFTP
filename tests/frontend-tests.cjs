@@ -165,7 +165,8 @@ selectPaneEntry(p,1,{});assert.deepEqual([...p.selected],['/2']);
 selectPaneEntry(p,2,{ctrlKey:true});assert.deepEqual([...p.selected],['/2','/10']);
 selectPaneEntry(p,3,{shiftKey:true});assert.deepEqual([...p.selected],['/10','/u']);
 replacePaneEntries(p,'/',rows.filter(e=>e.path!=='/10'));assert.deepEqual([...p.selected],['/u']);assert.equal(p.anchor,null);
-replacePaneEntries(p,'/other',rows);assert.equal(p.selected.size,0);
+replacePaneEntries(p,'/',rows,true);assert.equal(p.selected.size,0);assert.equal(p.anchor,null);
+p.selected.add('/u');replacePaneEntries(p,'/other',rows);assert.equal(p.selected.size,0);
 state.busy=false;
 `,ctx);
 assert.match(src,/row.addEventListener\('click',ev=>\{row.focus.*selectPaneEntry/);
@@ -173,6 +174,35 @@ assert.match(src,/row.addEventListener\('dragstart',ev=>\{if\(state.busy/);
 assert.match(src,/row.addEventListener\('dblclick',\(\)=>\{if\(!state.busy/);
 console.log('PASS selection during busy state, refresh retention, drag/navigation safeguards');
 
+
+// An overflowing footer must count even if the outer box is shorter.
+{
+ const root={scrollHeight:275,getBoundingClientRect:()=>({top:10,height:260}),querySelectorAll:()=>[
+   {getClientRects:()=>[1],getBoundingClientRect:()=>({bottom:330})},
+   {getClientRects:()=>[],getBoundingClientRect:()=>({bottom:800})}]};
+ const reports=[];
+ vm.runInNewContext(extract("if(nativeWindow==='connection'&&bridge){","function requestCancel("),{
+   nativeWindow:'connection',bridge:{},$:()=>root,window:{devicePixelRatio:1,addEventListener(){}},
+   document:{querySelector:()=>root},ResizeObserver:class{observe(){}},
+   requestAnimationFrame:fn=>fn(),send:(name,data)=>reports.push([name,data.height])});
+ assert.deepEqual(reports,[['layout',328]]);
+ console.log('PASS intrinsic console sizing includes visible footer only');
+}
+
+// A queued drag must not enter OLE or trigger download preparation.
+{
+ const handler=extract("row.addEventListener('dragstart',","row.addEventListener('dragend',");
+ for(const side of ['local','remote'])for(const queueMode of [false,true]){
+   const events=[],entry={path:'/音樂.wav'},row={draggable:true,addEventListener:(_,fn)=>row.start=fn};
+   vm.runInNewContext(handler,{row,side,entry,state:{connected:true,busy:false,queueMode},dragToken:'workspace',
+     p:{entries:[entry],selected:new Set([entry.path])},send:action=>events.push(action)});
+   row.start({preventDefault(){},dataTransfer:{setData(type,payload){
+     assert.equal(type,'application/x-ms-sftp');assert.equal(JSON.parse(payload).token,'workspace');events.push('internal');
+   }}});
+   assert.deepEqual(events,[queueMode?'internal':'nativeDrag']);
+ }
+ console.log('PASS queued drags stay internal without preparing downloads');
+}
 
 // Run theme and URL bridge handlers from the actual embedded JS with a tiny
 // deterministic DOM substitute; this does not emulate Windows/WebView2.
@@ -360,7 +390,7 @@ assert.ok(src.includes("TLS SHA-256 Fingerprint")&&src.includes("Data Token"));
 assert.ok(src.includes("state.protocol!=='mtsg'"));
 console.log("PASS MTSG QUIC protocol selector and credential fields");
 
-const mtsgNodes=Object.fromEntries(['protocol','userLabel','user','secondaryGroup','proxyGroup','secondaryFields','rootLabel','remoteRoot','protocolHint','passwordLabel','keyAuth','keyFields','keyPathLabel','chooseKey','keyPath'].map(id=>[id,{value:'',checked:false,hidden:false,disabled:false,textContent:'',placeholder:''}]));
+const mtsgNodes=Object.fromEntries(['protocol','userLabel','user','secondaryGroup','proxyGroup','secondaryFields','rootLabel','remoteRoot','protocolHint','password','passwordLabel','keyAuth','keyFields','keyPathLabel','chooseKey','keyPath'].map(id=>[id,{value:'',checked:false,hidden:false,disabled:false,textContent:'',placeholder:''}]));
 const mtsgCtx=vm.createContext({assert,$:id=>mtsgNodes[id],state:{busy:false,connected:false},t:k=>k,proxyUI:()=>{}});
 vm.runInContext(extract('function keyUI(){','function resetPair()')+`
 $('protocol').value='mtsg';protocolUI();assert.equal($('userLabel').textContent,'TLS SHA-256 Fingerprint');assert.equal($('passwordLabel').textContent,'Data Token');assert.equal($('proxyGroup').hidden,true);assert.equal($('rootLabel').hidden,true);assert.ok($('protocolHint').textContent.includes('v1 / v2'));
@@ -419,5 +449,23 @@ $('workspaceRows').children[0].children[3].children[2].onclick();
 assert.equal(messages[2].id,'b-id');assert.equal(messages[2].action,'workspaceDelete');
 $('workspaceName').value='other';$('workspaceCreate').onclick();assert.equal(messages[3].action,'workspaceCreate');
 assert.equal(messages[3].name,'other');
+renderWorkspaces({currentId:'a-id',list:{items:[{...a,canRemove:true},b],limit:8,canCreate:true}});
+const removeCurrent=$('workspaceRows').children[0].children[3].children[2];
+assert.equal(removeCurrent.disabled,false);
+removeCurrent.onclick();assert.equal(messages[4].id,'a-id');assert.equal(messages[4].action,'workspaceDelete');
+renderWorkspaces({currentId:'b-id',list:{items:[{...b,canRemove:false}],limit:8,canCreate:true}});
+assert.equal($('workspaceRows').children.length,1);
+assert.equal($('workspaceRows').children[0].children[3].children[2].disabled,true);
 `,wsCtx);
 console.log('PASS workspace manager identity, safe text, live count, edit retention and removal controls');
+
+{
+  const fields={protocol:'smb',host:String.raw`\\10.77.10.2\AmBC_00`,remoteRoot:'',user:'previous',password:'previous',port:'445',savedProfile:'',remember:''};
+  const nodes=Object.fromEntries(Object.entries(fields).map(([k,value])=>[k,{value}]));
+  let sent;
+  vm.runInNewContext(extract("  const smb=$('protocol').value==='smb';","  lastNotice='';"),{$:id=>nodes[id],savedPassword:true,send:(_,payload)=>sent=payload});
+  assert.equal(sent.host,'10.77.10.2');
+  assert.equal(sent.root,'AmBC_00');
+  assert.equal(sent.user,'');assert.equal(sent.password,'');assert.equal(sent.useSavedPassword,false);
+  console.log('PASS SMB UNC and credential isolation');
+}

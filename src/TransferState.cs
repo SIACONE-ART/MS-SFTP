@@ -40,7 +40,7 @@ internal sealed class TransferState(int workers, bool upload = false)
     public bool Upload { get; } = upload;
     internal volatile bool MultiPath;
     internal readonly long[] PathBytes=new long[2];
-    internal bool AllowControls, AllowSkip;
+    internal bool AllowControls, AllowSkip, InteractiveExport;
     internal string ControlId { get; } = Guid.NewGuid().ToString("N");
     int resetGeneration;
     int skipVerification;

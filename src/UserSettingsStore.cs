@@ -5,7 +5,8 @@ using System.Text.Json;
 namespace MsSftp;
 
 internal sealed record SavedLogin(Guid Id,LoginProfile Profile);
-internal sealed record UserSettings(int Schema,List<SavedLogin> Profiles,Guid? LastId,MainForm.AdvancedDraft Advanced,MainForm.Options Options,string? LastDownloadDirectory=null,string? LastUploadDirectory=null)
+internal sealed record SavedWorkspace(string Name,Guid? LoginId,MainForm.AdvancedDraft Advanced,MainForm.Options Options,bool Startup=false);
+internal sealed record UserSettings(int Schema,List<SavedLogin> Profiles,Guid? LastId,MainForm.AdvancedDraft Advanced,MainForm.Options Options,string? LastDownloadDirectory=null,string? LastUploadDirectory=null,List<SavedWorkspace>? Workspaces=null)
 {
     internal static UserSettings Empty()=>new(1,[],null,new(),new(8,8,16,false,true,false));
 }
@@ -60,6 +61,7 @@ internal static class UserSettingsStore
                 (state.Options.AutoHash&&(!state.Options.Verify||!state.Options.ServerHash))||
                 state.Advanced.SecondaryPort is <1 or >65535||state.Advanced.ProxyPort is <1 or >65535)
                 throw new IOException("Invalid settings database.");
+            if(state.Workspaces!=null)ValidateWorkspaces(state.Workspaces);
             // A legacy file left by interrupted migration is no longer authoritative.
             if(File.Exists(Path.Combine(dir,"login.dpapi")))CredentialStore.Forget(dir);
             return state;
@@ -78,6 +80,26 @@ internal static class UserSettingsStore
             File.Move(tmp,path,true);
         }finally{CryptographicOperations.ZeroMemory(clear);if(File.Exists(tmp))File.Delete(tmp);}
     }
+    static void ValidateWorkspaces(List<SavedWorkspace> rows)
+    {
+        if(rows.Count is <1 or >WorkspacePolicy.Maximum)throw new IOException("Invalid workspace count.");
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var row in rows){
+            if(row==null||string.IsNullOrWhiteSpace(row.Name)||row.Name.Length>48||row.Name!=row.Name.Trim()||
+               row.Name.Any(char.IsControl)||SecurityHardening.Suspicious(row.Name)||!names.Add(row.Name)||
+               row.Options==null||row.Advanced==null||row.Options.Up is <1 or >64||row.Options.Down is <1 or >64||
+               row.Options.Chunk is <1 or >256||row.Options.AutoHash&&(!row.Options.Verify||!row.Options.ServerHash)||
+               row.Advanced.SecondaryPort is <1 or >65535||row.Advanced.ProxyPort is <1 or >65535)
+                throw new IOException("Invalid workspace settings.");
+        }
+    }
+    internal static void SaveWorkspaces(string dir,List<SavedWorkspace> rows)=>Locked(dir,()=>{
+        ValidateWorkspaces(rows);
+        var state=Read(dir);
+        var clean=rows.Select(w=>state.Profiles.Any(p=>p.Id==w.LoginId)?w:w with {LoginId=null}).ToList();
+        if(state.Workspaces==null||!state.Workspaces.SequenceEqual(clean))Write(dir,state with {Workspaces=clean});
+        return true;
+    });
     internal static UserSettings Load(string dir)=>Locked(dir,()=>Read(dir));
     internal static UserSettings SaveAdvanced(string dir,MainForm.AdvancedDraft advanced,MainForm.Options options)=>Locked(dir,()=>{
         var state=Read(dir) with {Advanced=advanced,Options=options};
@@ -107,7 +129,7 @@ internal static class UserSettingsStore
     internal static UserSettings Remove(string dir,Guid id)=>Locked(dir,()=>{
         var state=Read(dir);
         if(!state.Profiles.Any(p=>p.Id==id))throw new IOException(I18n.T("找不到儲存的連線。"));
-        state=state with {Profiles=state.Profiles.Where(p=>p.Id!=id).ToList(),LastId=state.LastId==id?null:state.LastId};
+        state=state with {Workspaces=state.Workspaces?.Select(w=>w.LoginId==id?w with {LoginId=null}:w).ToList(),Profiles=state.Profiles.Where(p=>p.Id!=id).ToList(),LastId=state.LastId==id?null:state.LastId};
         Write(dir,state);return state;
     });
 }

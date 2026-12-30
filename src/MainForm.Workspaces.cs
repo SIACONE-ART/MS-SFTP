@@ -5,32 +5,43 @@ namespace MsSftp;
 internal sealed partial class MainForm
 {
     readonly WorkspaceContext manager;
-    readonly bool restoreSavedLogin;
-    internal Guid WorkspaceId {get;}=Guid.NewGuid();
+    internal SavedWorkspace Snapshot()=>new(WorkspaceName,selectedLoginId,advanced,currentOptions);
+    internal void StopWorkspace(){
+        BeginWorkspaceExit();
+        try{cancellationScope.TryCancel(cancellationScope.Id);}
+        catch(AggregateException ex){Log(ex.Message,"warn");}
+    }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Guid WorkspaceId {get;init;}=Guid.NewGuid();
     internal string WorkspaceName {get;private set;}
     int pendingBridgeOperations;
     bool WorkspacePending=>busy||initializing||pendingWindowInitializations!=0||pendingBridgeOperations!=0||cacheRefreshRunning;
     internal bool WorkspaceExiting=>closing||exitRequested;
-    internal bool WorkspaceBusy=>WorkspacePending||WorkspaceExiting||nativeExportInProgress;
+    internal bool WorkspaceBusy=>busy||initializing||pendingWindowInitializations!=0||pendingBridgeOperations!=0||WorkspaceExiting||nativeExportInProgress;
     internal bool WorkspaceNativeDrag=>nativeExportInProgress;
     internal bool WorkspaceInteractionBlocked=>InteractionBlocked;
     internal string WorkspaceStatus=>WorkspaceExiting?"正在等待退出…":initializing?"初始化中":(busy||pendingWindowInitializations!=0||pendingBridgeOperations!=0||nativeExportInProgress)?"處理中":backgrounded?"背景執行中":Connected?"已連線":"未連線";
     internal string WorkspaceProtocol=>Connected?(alternate?.Protocol??"sftp"):"";
     internal Form WorkspaceManagerWindow=>windows.TryGetValue("workspaces",out var w)?w.Form:this;
+    internal void HideManager()
+    {
+        restoreWindows.Remove("workspaces");
+        if(windows.TryGetValue("workspaces",out var w)&&w.Form.Visible){w.Form.Hide();PublishWindows();}
+    }
     string? lastWorkspaceList;
     string WorkspaceTitle(string id)=>"MS SFTP · "+WorkspaceName+" · "+I18n.T(id switch {
         "local"=>"本機 Local","remote"=>"遠端 Remote","transfer"=>"傳輸狀態 Transfer","advanced"=>"進階設定",
         "url"=>"從 URL 下載","preview"=>"快速預覽","workspaces"=>"工作區管理",_=>"狀態記錄 Session Log"});
     internal void RenameWorkspace(string name)
     {
-        WorkspaceName=name;
-        Text="MS SFTP · "+WorkspaceName+" · v1.9.1.0";
+        WorkspaceName=name;StyleTrees();
+        Text="MS SFTP · "+WorkspaceName+" · v1.9.1.1";
         foreach(var (id,w) in windows)w.Form.Text=WorkspaceTitle(id);
         RefreshTrayStatus();
     }
     internal void ApplyWorkspaceLanguage()
     {
-        RefreshTrayStatus();RefreshCaptionLanguage();
+        RefreshTrayStatus();RefreshCaptionLanguage();StyleTrees();
         foreach(var (id,w) in windows){w.Form.Text=WorkspaceTitle(id);if(w.Form is GlassForm shell)shell.RefreshCaptionLanguage();}
         foreach(var (key,label) in dropStrips)label.Text=I18n.T(key=="remote"?"原生拖放區 · 拖入上傳 / Shift 確認移動":"原生拖放區 · 拖入遠端檔案 / 保留來源");
         UpdateExportControls();Send("language",I18n.Payload());

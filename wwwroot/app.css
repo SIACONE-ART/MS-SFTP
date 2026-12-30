@@ -279,3 +279,6 @@ body[data-native="connection"] #keyFields[hidden]{display:none!important}
 .workspace-list input{width:100%;min-width:100px}
 .workspace-list small{display:block;opacity:.8;margin-top:3px}
 .workspace-actions button{margin:2px;white-space:nowrap}
+.workspace-list table{table-layout:auto}
+.workspace-list td.workspace-actions{display:flex;flex-wrap:wrap;gap:3px;white-space:normal;overflow:visible}
+.workspace-list td.workspace-actions button{flex:0 0 auto}

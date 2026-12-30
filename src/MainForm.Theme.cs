@@ -30,7 +30,7 @@ internal sealed partial class MainForm
     }
     internal void ApplyTheme()
     {
-        RefreshPalette();ApplyWebTheme(view);
+        RefreshPalette();StyleTrees();ApplyWebTheme(view);
         foreach(var (_,w) in windows){
             if(w.Form.IsDisposed)continue;
             if(w.Form is GlassForm shell)shell.RefreshPalette();
