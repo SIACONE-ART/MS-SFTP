@@ -67,7 +67,7 @@ internal sealed partial class MainForm : GlassForm
         windowSnap=new WindowSnapManager(()=>nativeExportInProgress||closing,
             StopFit);
         windowSnap.Attach(this);
-        Text = "MS SFTP · "+WorkspaceName+" · v1.9.1.1";
+        Text = "MS SFTP · "+WorkspaceName+" · v1.9.2.0";
         Icon = AppIcon;
         Width = 980; Height = 370; MinimumSize = new Size(530, 220); StartPosition = FormStartPosition.CenterScreen;
         InitialSize(this,Width,Height);
@@ -394,7 +394,7 @@ internal sealed partial class MainForm : GlassForm
             var action = Str(e,"action");
             if(!AllowedAction(id,action)){Log(I18n.F("已拒絕未授權的介面操作：{0}",id),"warn");return;}
             if(e.TryGetProperty("paths",out var requested)&& (requested.ValueKind!=JsonValueKind.Array||requested.GetArrayLength()>4096))throw new IOException(I18n.T("選取檔案數超過安全限制。"));
-            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.9.1.1 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
+            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.9.2.0 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
             if(exitRequested)return;
             if(manager.NativeDragActive){
                 if(nativeExportInProgress&&action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));

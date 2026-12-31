@@ -24,6 +24,7 @@ internal static class I18n
         string file=Path.Combine(dir,"language.txt"), tmp=file+".tmp";
         File.WriteAllText(tmp,value);File.Move(tmp,file,true);locale=value;
     }
+    internal static string Locale=>locale;
     public static object Payload(){var l=locale;return new {locale=l,strings=Catalog[l]};}
     public static string T(string key)=>Catalog[locale].GetValueOrDefault(key,key);
     public static string F(string key,params object[] values)=>string.Format(CultureInfo.InvariantCulture,T(key),values);

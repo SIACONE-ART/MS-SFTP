@@ -1,3 +1,11 @@
+## 1.9.2.0 — Workspace restore, file search and transfer queue
+
+- Restore one workspace at startup and open the others from Workspace Manager. Remember each workspace’s selected profile and settings. Limit window snapping to the same workspace.
+- Navigate local and remote folders with linked directory trees. Search by name with optional subfolders, exact matching and case sensitivity. Double-click a result to open its location.
+- Stage transfers in dry-run mode and review paths before pressing Play. Recheck destinations before copying, keep the source and refuse overwrites. Requeue failed items with Enter or remove finished records. Disconnecting clears the session queue.
+- Update open search, tree and queue windows when the language changes. Preserve literal filenames and server messages. Improve toolbar sizing, table headers and five-digit port display.
+- Isolate WinForms translation tests from subsequent async tests and report each regression test as it starts.
+
 ## 1.9.1.1 — SMB mapped-share preview
 
 - Windows mapped shares, single-item rename and deletion, empty directories, upload and download. No overwrite or recursive deletion. Requires Windows integration testing.

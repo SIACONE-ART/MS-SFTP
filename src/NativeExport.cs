@@ -126,7 +126,7 @@ internal sealed partial class MainForm
         if(relayButton is {IsDisposed:false} relay){
             relay.Enabled=!queueMode&&RelayReady&&Selection("remote").Length==1;
             relay.Text=I18n.T("跨工作區複製");
-            relay.Width=Math.Max(125,TextRenderer.MeasureText(relay.Text,relay.Font).Width+18);
+            relay.Width=relay.GetPreferredSize(Size.Empty).Width;
         }
         foreach (var (side, controls) in exportBars)
         {
@@ -138,8 +138,8 @@ internal sealed partial class MainForm
             controls.Handle.Cursor = allowed ? Cursors.Hand : Cursors.Default;
             controls.Handle.Text = count == 0 ? I18n.T("選取檔案後，可拖出至檔案總管") : remote && !RemotePrepared
                 ? I18n.F("已選 {0} 個 · 拖出前將先安全暫存", count) : I18n.F("⠿ 拖出 {0} 個檔案至 Explorer（複製）", count);
-            if (controls.Prepare is { } b) { b.Enabled = !queueMode && !busy && !nativeExportInProgress && Connected && count > 0; b.Text=I18n.T("準備拖出"); b.Width=Math.Max(90,TextRenderer.MeasureText(b.Text,b.Font).Width+18); }
-            if (controls.Clear is { } clear) {clear.Enabled=!busy&&!nativeExportInProgress&&preparedFolder!=null;clear.Text=I18n.T("清除暫存");clear.Width=Math.Max(90,TextRenderer.MeasureText(clear.Text,clear.Font).Width+18);}
+            if (controls.Prepare is { } b) { b.Enabled = !queueMode && !busy && !nativeExportInProgress && Connected && count > 0; b.Text=I18n.T("準備拖出"); b.Width=b.GetPreferredSize(Size.Empty).Width; }
+            if (controls.Clear is { } clear) {clear.Enabled=!busy&&!nativeExportInProgress&&preparedFolder!=null;clear.Text=I18n.T("清除暫存");clear.Width=clear.GetPreferredSize(Size.Empty).Width;}
         }
     }
     void AddExportBar(Form form, string side)
@@ -151,12 +151,12 @@ internal sealed partial class MainForm
         Button? prepare = null, clear = null;
         if (side == "remote")
         {
-            var relay=new Button{Dock=DockStyle.Right,Width=125,FlatStyle=FlatStyle.Flat,Text=I18n.T("跨工作區複製")};
+            var relay=new ShellButton("\uE8C8"){Dock=DockStyle.Right,Width=125,FlatStyle=FlatStyle.Flat,Text=I18n.T("跨工作區複製")};
             AppTheme.ApplyButton(relay);
             panel.Controls.Add(relay);relay.SendToBack();
             relay.Click+=(_,_)=>ShowRelayTargets(relay);
             relayButton=relay;
-            prepare = new Button { Dock = DockStyle.Right, Width = 112, Text = I18n.T("準備拖出"), FlatStyle = FlatStyle.Flat,
+            prepare = new ShellButton("\uE8A7") { Dock = DockStyle.Right, Width = 112, Text = I18n.T("準備拖出"), FlatStyle = FlatStyle.Flat,
                 BackColor = AppTheme.ButtonSurface, ForeColor = AppTheme.Ink };
             AppTheme.ApplyButton(prepare);
             panel.Controls.Add(prepare); prepare.SendToBack();
@@ -171,7 +171,7 @@ internal sealed partial class MainForm
             prepare.ContextMenuStrip=choices;
             prepare.Disposed+=(_,_)=>choices.Dispose();
             prepare.Click += async (_, _) => { try { await PrepareRemoteExport(); } catch (Exception ex) { Log(I18n.T("準備拖出失敗：") + ex.Message, "error"); } };
-            clear=new Button {Dock=DockStyle.Right,Width=90,Text=I18n.T("清除暫存"),FlatStyle=FlatStyle.Flat,
+            clear=new ShellButton("\uE74D") {Dock=DockStyle.Right,Width=90,Text=I18n.T("清除暫存"),FlatStyle=FlatStyle.Flat,
                 BackColor=AppTheme.ButtonSurface,ForeColor=AppTheme.Ink};
             AppTheme.ApplyButton(clear);
             panel.Controls.Add(clear);clear.SendToBack();

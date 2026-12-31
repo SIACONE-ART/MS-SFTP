@@ -463,8 +463,8 @@ internal static partial class TransferEngine
             }
             if(markerCreated)try{ct.ThrowIfCancellationRequested();controls.Control().DeleteFile(marker!);}catch{state.Report(I18n.F("Endpoint probe may remain: {0}",marker??"" ),TransferEventKind.Cleanup);}
             if(resume!=null){
-                resume.Dispose();
-                if(!committed)state.Report(I18n.F("續傳暫存已保留：{0}",temp),TransferEventKind.Cleanup);
+                try{if(!committed)resume.DiscardBeforeCommit(commit,state);}
+                finally{resume.Dispose();localHandle=null;}
             }
             bool removedLocal=false;
             if(created&&!committed&&!commit.Started&&resume==null&&!upload&&localHandle!=null){

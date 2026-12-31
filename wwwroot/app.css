@@ -282,3 +282,11 @@ body[data-native="connection"] #keyFields[hidden]{display:none!important}
 .workspace-list table{table-layout:auto}
 .workspace-list td.workspace-actions{display:flex;flex-wrap:wrap;gap:3px;white-space:normal;overflow:visible}
 .workspace-list td.workspace-actions button{flex:0 0 auto}
+/* Reserve five digits without the Chromium number spinner taking over the input. */
+#port,#secondaryPort,#proxyPort{font-variant-numeric:tabular-nums;appearance:textfield}
+:is(#port,#secondaryPort,#proxyPort)::-webkit-inner-spin-button,
+:is(#port,#secondaryPort,#proxyPort)::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+body[data-native="connection"] .fields #port{padding-inline:6px}
+@media(min-width:741px){
+  .connection-card .fields{grid-template-columns:minmax(120px,1.8fr) max(88px,7ch) minmax(85px,1fr) minmax(85px,1fr) auto auto}
+}

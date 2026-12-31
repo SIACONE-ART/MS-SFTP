@@ -2,6 +2,7 @@ namespace MsSftp;
 
 internal sealed partial class MainForm
 {
+    sealed class SearchLimitException : IOException { public SearchLimitException():base(I18n.T("請縮小搜尋範圍")){} }
     sealed record SearchHit(string Parent,Entry File);
     readonly Dictionary<bool,GlassForm> searches=[];
     internal static bool SearchMatches(Entry e,string text,bool exact,bool matchCase,bool files,bool folders)
@@ -30,7 +31,7 @@ internal sealed partial class MainForm
             }
             foreach(var e in rows){
                 ct.ThrowIfCancellationRequested();
-                if(++scanned>100000)throw new IOException(I18n.T("請縮小搜尋範圍"));
+                if(++scanned>100000)throw new SearchLimitException();
                 if(e.Name is "" or "." or ".."||e.Name.Contains('/')||e.Name.Contains('\\')||
                    e.Path.Length>4096||SecurityHardening.Suspicious(e.Name))continue;
                 if(!local&&e.Path!=TransferEngine.JoinRemote(dir.Path,e.Name))continue;
@@ -38,7 +39,7 @@ internal sealed partial class MainForm
                     hits.Add(new(dir.Path,e));if(hits.Count==2000)return hits;
                 }
                 if(recursive&&e.Directory){
-                    if(dir.Depth>=48||++dirs>2048)throw new IOException(I18n.T("請縮小搜尋範圍"));
+                    if(dir.Depth>=48||++dirs>2048)throw new SearchLimitException();
                     pending.Enqueue((e.Path,dir.Depth+1));
                 }
             }
@@ -50,15 +51,38 @@ internal sealed partial class MainForm
         if(searches.TryGetValue(local,out var previous)){previous.Show();previous.WindowState=FormWindowState.Normal;previous.Activate();return;}
         var f=Utility("檔案搜尋",950);searches[local]=f;
         f.Text=WorkspaceTitle(local?"local":"remote")+" · "+I18n.T("檔案搜尋");
-        var top=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Height=84,AutoScroll=true,BackColor=AppTheme.Strip};
-        var text=new TextBox{Width=225,MaxLength=256,PlaceholderText=I18n.T("檔案名稱")};
+        var top=new FlowLayoutPanel{Padding=new Padding(6,3,6,5),Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Height=84,AutoScroll=true,BackColor=AppTheme.Strip};
+        var text=new TextBox{Width=225,MaxLength=256,Tag="檔案名稱",PlaceholderText=I18n.T("檔案名稱")};
         var status=new Label{Dock=DockStyle.Bottom,Height=32,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft};
         var list=new ListView{Dock=DockStyle.Fill,View=View.Details,FullRowSelect=true,MultiSelect=false,HideSelection=false,BackColor=AppTheme.Field,ForeColor=AppTheme.Text};
-        foreach(var (key,width) in new[]{("檔案名稱",240),("路徑",365),("大小",105),("修改日期",180)})list.Columns.Add(I18n.T(key),width);
-        status.Text=I18n.T("目前資料夾")+" · "+SecurityHardening.Visible(local?localDir:remoteDir);
-        top.Controls.Add(text);
+        foreach(var (key,width) in new[]{("檔案名稱",240),("路徑",365),("大小",105),("修改日期",180)})list.Columns.Add(I18n.T(key),width).Tag=key;
+        void ShowStatus(string key,string suffix="")
+        {
+            status.Tag=new WindowStyle.Caption(key,suffix);
+            status.Text=I18n.T(key)+suffix;
+        }
+        ShowStatus("目前資料夾"," · "+SecurityHardening.Visible(local?localDir:remoteDir));
+        WindowStyle.Table(list);
+        status.Padding=new Padding(10,0,6,0);
+        text.BorderStyle=BorderStyle.None;text.Dock=DockStyle.Fill;
+        var field=new Panel{Width=245,Height=WindowStyle.Px(f,32)};
+        void AlignInput(){
+            int inset=WindowStyle.Px(field,10);
+            field.Padding=new Padding(inset,Math.Max(1,(field.ClientSize.Height-text.PreferredHeight)/2),inset,0);
+        }
+        text.FontChanged+=(_,_)=>AlignInput();field.SizeChanged+=(_,_)=>AlignInput();AlignInput();
+        field.Paint+=(_,e)=>WindowStyle.Surface(e.Graphics,Rectangle.Inflate(field.ClientRectangle,-1,-1),
+            WindowStyle.Px(field,7),AppTheme.Field,text.Focused?WindowStyle.Rose:AppTheme.Border);
+        text.GotFocus+=(_,_)=>field.Invalidate();text.LostFocus+=(_,_)=>field.Invalidate();
+        field.Controls.Add(text);
+        var query=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,ColumnCount=3,RowCount=1,Padding=new Padding(6,3,6,0)};
+        query.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        query.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        query.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        field.Anchor=AnchorStyles.Left|AnchorStyles.Right;
+        query.Controls.Add(field,0,0);
         CheckBox Filter(string label,bool value){
-            var b=new CheckBox{Text=I18n.T(label),Checked=value,AutoSize=true,Margin=new Padding(6,8,6,2)};
+            var b=new ShellCheck{Tag=label,Text=I18n.T(label),Checked=value,AutoSize=true,Margin=new Padding(6,2,10,4)};
             top.Controls.Add(b);return b;
         }
         var files=Filter("檔案",true);var folders=Filter("資料夾",true);
@@ -70,7 +94,7 @@ internal sealed partial class MainForm
             string root=local?localDir:remoteDir;
             if(root.Length==0)return;
             session=local?this:(object?)settings??alternate;
-            list.Items.Clear();status.Text=I18n.T("處理中")+" · "+SecurityHardening.Visible(root);
+            list.Items.Clear();ShowStatus("處理中"," · "+SecurityHardening.Visible(root));
             var term=text.Text;bool eq=exact.Checked,cs=matchCase.Checked,fi=files.Checked,fo=folders.Checked,sub=recursive.Checked;
             using var cts=new CancellationTokenSource(TimeSpan.FromMinutes(3));running=cts;cancellation=cts;SetBusy(true);
             try{
@@ -79,13 +103,14 @@ internal sealed partial class MainForm
                 if(WorkspaceExiting)return;
                 list.Items.AddRange(hits.Select(x=>new ListViewItem(new[]{x.File.Name,SecurityHardening.Visible(x.Parent),
                     x.File.Directory?"📁":x.File.Size.ToString("N0"),x.File.Modified?.LocalDateTime.ToString("g")??""}){Tag=x}).ToArray());
-                status.Text=hits.Count+(hits.Count==2000?" +":"")+" · "+SecurityHardening.Visible(root);
-            }catch(OperationCanceledException){status.Text=I18n.T("已停止");}
-            catch(Exception ex){status.Text=SecurityHardening.Visible(ex.Message);}
+                status.Tag=null;status.Text=hits.Count+(hits.Count==2000?" +":"")+" · "+SecurityHardening.Visible(root);
+            }catch(OperationCanceledException){ShowStatus("已停止");}
+            catch(SearchLimitException){ShowStatus("請縮小搜尋範圍");}
+            catch(Exception ex){status.Tag=null;status.Text=SecurityHardening.Visible(ex.Message);}
             finally{running=null;cancellation=null;SetBusy(false);}
         });
-        top.Controls.Add(find);f.AcceptButton=find;
-        top.Controls.Add(ToolButton("停止",(_,_)=>running?.Cancel()));
+        query.Controls.Add(find,1,0);f.AcceptButton=find;
+        query.Controls.Add(ToolButton("停止",(_,_)=>running?.Cancel()),2,0);
         list.DoubleClick+=async (_,_)=>{
             if(busy||manager.Blocked||WorkspaceExiting||list.SelectedItems.Count!=1||list.SelectedItems[0].Tag is not SearchHit hit)return;
             if(!local&&(!Connected||!ReferenceEquals(session,(object?)settings??alternate))){list.Items.Clear();return;}
@@ -96,9 +121,9 @@ internal sealed partial class MainForm
                 if(WorkspaceExiting)return;
                 if(local)SetLocalPane(result);else SetRemote(result);
                 await Toggle(local?"local":"remote",true);
-            }catch(Exception ex){status.Text=SecurityHardening.Visible(ex.Message);}
+            }catch(Exception ex){status.Tag=null;status.Text=SecurityHardening.Visible(ex.Message);}
             finally{SetBusy(false);}
         };
-        f.Controls.Add(list);f.Controls.Add(top);f.Controls.Add(status);f.Show();
+        f.Controls.Add(list);f.Controls.Add(top);f.Controls.Add(query);f.Controls.Add(status);WindowStyle.Header(f,"檔案搜尋",AppIcon);f.Show();
     }
 }

@@ -9,8 +9,8 @@
 - HTTP/1.1 連線池上限 64；每個 Worker 處理獨立 Chunk。小檔仍只會使用所需 Worker；沒有 HTTP 自適應排程、雙端點綁定或自動重試。
 - MIME 為 text/html 或 application/xhtml+xml 時拒絕；額外檢查開頭常見的 HTML 標記（包含 BOM / 前導註解）。這是保守的啟發式，不是任意網頁內容的完整辨識器；HTML 檔案即使作為附件也會被拒絕。
 - Redirect 最多 5 次，禁止 HTTPS 降級及非 HTTP(S) URL。TLS 採系統預設憑證驗證；無 Cookie、WebView 導覽、網站登入或自動轉發伺服器憑證；顯式選用設定的 Proxy，否則直連。
-- 續傳僅支援一致的強 ETag、可預配置的大小、符合既有 Windows 固定磁碟條件的目的地。失敗保留 checkpoint；使用相同 URL（含 query）、目的檔名、Chunk、ETag 再次開始。URL、大小、ETag 改變會建立新的識別，不會誤用舊片段；舊暫存需自行檢查。
-- 提供可信來源的 64 位 SHA-256 時直接比對，不需回讀；勾選 SHA-256 且未提供預期值時完整 HTTP 回讀驗證。既有續傳進度強制驗證。雜湊不符重設 checkpoint 或移除非續傳暫存。
+- 續傳僅支援一致的強 ETag、可預配置的大小、符合既有 Windows 固定磁碟條件的目的地。取消或最終失敗時會清理提交前的暫存。若程式意外終止而留下有效 checkpoint，可使用相同 URL（含 query）、目的檔名、Chunk、ETag 再次開始。URL、大小、ETag 改變會建立新的識別，不會誤用舊片段；舊暫存需自行檢查。
+- 提供可信來源的 64 位 SHA-256 時直接比對，不需回讀；勾選 SHA-256 且未提供預期值時完整 HTTP 回讀驗證。既有續傳進度強制驗證。雜湊不符時不提交，並嘗試移除本次暫存。
 - 沿用 TransferBudget、無覆寫、MOTW、同 Handle 提交與不確定提交保留。任務總 deadline 沿用 TransferBudget，HTTP header / body idle 各 60 秒。
 - 初版單 URL 任務，不提供多 URL 批次清單、登入 Cookie、HLS/DASH 合併或網站解析；HTTP SHA 回讀流量另計。
 

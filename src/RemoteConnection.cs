@@ -115,7 +115,11 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
                         Interlocked.Exchange(ref state.VerificationBytes,priorVerification+bytes);
                         Interlocked.Exchange(ref state.VerificationDone,bytes);
                     },ct,size);
-                    remoteDigest=Hash(readback,ct);SafeMove.DeleteSource(readback,ct);
+                    try{remoteDigest=Hash(readback,ct);}
+                    finally{
+                        try{SafeMove.DeleteSource(readback,CancellationToken.None);checkFile=null;}
+                        catch{state.Report(I18n.T("暫存檔可能仍存在：")+checkFile,TransferEventKind.Cleanup);checkFile=null;}
+                    }
                 }
                 state.SetVerificationPhase(TransferPhase.LocalVerification,size);
                 byte[] localDigest=up?Hash(local,ct,state):Hash(pinned!,ct,state);
@@ -137,6 +141,11 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
         }
         catch(Exception ex){state.RecordFailure(ex);w.Status=ct.IsCancellationRequested?"Cancelled":"Failed";throw;}
         finally{
+            if(!up&&!commit.Started&&pinned!=null){
+                try{SafeMove.DeleteSource(pinned,CancellationToken.None);}
+                catch{state.Report(I18n.T("暫存檔可能仍存在：")+temp,TransferEventKind.Cleanup);}
+                created=false;
+            }
             pinned?.Dispose();
             if(commit.Uncertain)CommitBoundary.ReportUncertain(state,up?remote:local,temp);
             if(checkFile!=null&&File.Exists(checkFile))state.Report(I18n.T("暫存檔可能仍存在：")+checkFile, TransferEventKind.Cleanup);

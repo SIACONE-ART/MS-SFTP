@@ -35,13 +35,28 @@ internal sealed partial class MainForm
     internal void RenameWorkspace(string name)
     {
         WorkspaceName=name;StyleTrees();
-        Text="MS SFTP · "+WorkspaceName+" · v1.9.1.1";
+        Text="MS SFTP · "+WorkspaceName+" · v1.9.2.0";
         foreach(var (id,w) in windows)w.Form.Text=WorkspaceTitle(id);
         RefreshTrayStatus();
     }
     internal void ApplyWorkspaceLanguage()
     {
         RefreshTrayStatus();RefreshCaptionLanguage();StyleTrees();
+        foreach(var utility in utilityWindows.Where(f=>!f.IsDisposed))WindowStyle.Translate(utility);
+        foreach(var tree in trees.Values){
+            if(tree.Shell.IsDisposed)continue;
+            bool previous=tree.Updating;
+            tree.Updating=true;
+            try{WindowStyle.Translate(tree.Shell);}
+            finally{tree.Updating=previous;}
+        }
+        if(queueShell is {IsDisposed:false}){
+            UpdateQueueLabels();
+            foreach(var list in lists)
+                foreach(ListViewItem row in list.Items)
+                    if(row.Tag is Planned plan&&plan.NoteKey!=null)
+                        row.SubItems[4].Text=row.ToolTipText=plan.Note;
+        }
         foreach(var (id,w) in windows){w.Form.Text=WorkspaceTitle(id);if(w.Form is GlassForm shell)shell.RefreshCaptionLanguage();}
         foreach(var (key,label) in dropStrips)label.Text=I18n.T(key=="remote"?"原生拖放區 · 拖入上傳 / Shift 確認移動":"原生拖放區 · 拖入遠端檔案 / 保留來源");
         UpdateExportControls();Send("language",I18n.Payload());

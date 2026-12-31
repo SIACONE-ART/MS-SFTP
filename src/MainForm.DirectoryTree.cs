@@ -21,6 +21,11 @@ internal sealed partial class MainForm
         internal readonly GlassForm Shell=new(){Width=365,Height=540,MinimumSize=new Size(240,240),Icon=AppIcon};
         internal readonly TreeView View=new(){Dock=DockStyle.Fill,HideSelection=false,BorderStyle=BorderStyle.None,ItemHeight=25,ShowNodeToolTips=true};
         internal readonly Label Status=new(){Dock=DockStyle.Bottom,Height=30,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft};
+        internal void SetStatus(string text,bool translate=false)
+        {
+            Status.Tag=translate?new WindowStyle.Caption(text):null;
+            Status.Text=translate?I18n.T(text):text;
+        }
         internal bool Updating;
         internal bool Restore;
         internal int Count;
@@ -32,18 +37,18 @@ internal sealed partial class MainForm
     readonly Dictionary<bool,Button> searchButtons=[];
     void AddTreeBar(Form pane,bool local)
     {
-        var bar=new Panel{Height=36,Dock=DockStyle.Top,Padding=new Padding(2),BackColor=AppTheme.Strip};
-        var open=new Button{Dock=DockStyle.Left,Width=140,FlatStyle=FlatStyle.Flat};
+        var bar=new FlowLayoutPanel{Height=44,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Dock=DockStyle.Top,Padding=new Padding(5,1,5,1),BackColor=AppTheme.Strip};
+        var open=new ShellButton("\uE8B7"){AutoSize=true,FlatStyle=FlatStyle.Flat};
         treeButtons[local]=open;
         open.Click+=(_,_)=>{if(!WorkspaceExiting)ShowTree(local);};
         bar.Controls.Add(open);
         var find=ToolButton("檔案搜尋",(_,_)=>ShowSearch(local));searchButtons[local]=find;
         var queue=ToolButton("傳輸佇列",(_,_)=>ShowQueue());queueButtons[local]=queue;
-        foreach(var b in new[]{find,queue}){b.Dock=DockStyle.Right;bar.Controls.Add(b);}
+        bar.Controls.Add(find);bar.Controls.Add(queue);
         if(local){
-            switchRemote=new Button{Dock=DockStyle.Fill,AutoEllipsis=true,FlatStyle=FlatStyle.Flat};
+            switchRemote=new ShellButton("\uE8AB"){AutoSize=true,AutoEllipsis=true,MaximumSize=new Size(WindowStyle.Px(pane,300),0),FlatStyle=FlatStyle.Flat};
             switchRemote.Click+=(sender,_)=>ChooseRemote((Button)sender!);
-            bar.Controls.Add(switchRemote);switchRemote.BringToFront();
+            bar.Controls.Add(switchRemote);
         }
         pane.Controls.Add(bar);bar.SendToBack();StyleTrees();
     }
@@ -51,7 +56,7 @@ internal sealed partial class MainForm
     {
         foreach(var b in treeButtons.Values.Where(b=>!b.IsDisposed)){
             b.Text=I18n.T("目錄樹");AppTheme.ApplyButton(b);
-            if(b.Parent!=null)b.Parent.BackColor=AppTheme.Strip;
+            if(b.Parent!=null)b.Parent.BackColor=AppTheme.Shell;
         }
         if(switchRemote is {IsDisposed:false} button){
             AppTheme.ApplyButton(button);
@@ -61,12 +66,12 @@ internal sealed partial class MainForm
             b.Text=(queueMode&&queueButtons.ContainsValue(b)?"● ":"")+I18n.T((string)b.Tag!);AppTheme.ApplyButton(b);
         }
         foreach(var utility in utilityWindows.Where(f=>!f.IsDisposed)){
-            utility.RefreshPalette();utility.RefreshCaptionLanguage();
+            WindowStyle.Style(utility);utility.RefreshPalette();utility.RefreshCaptionLanguage();
             utility.Text=WorkspaceName+" · "+I18n.T((string)utility.Tag!);
         }
         foreach(var (side,search) in searches)search.Text=WorkspaceTitle(side?"local":"remote")+" · "+I18n.T("檔案搜尋");
         foreach(var t in trees.Values){
-            t.Shell.RefreshPalette();t.Shell.RefreshCaptionLanguage();
+            WindowStyle.Style(t.Shell);t.Shell.RefreshPalette();t.Shell.RefreshCaptionLanguage();
             t.Shell.Text=WorkspaceTitle(t.Local?"local":"remote")+" · "+I18n.T("目錄樹");
             t.View.BackColor=AppTheme.Field;t.View.ForeColor=AppTheme.Text;
             t.Status.BackColor=AppTheme.Strip;t.Status.ForeColor=AppTheme.Ink;
@@ -107,7 +112,7 @@ internal sealed partial class MainForm
     {
         if(!trees.TryGetValue(local,out var t)){
             t=new BrowseTree(local);trees.Add(local,t);
-            t.Shell.Controls.Add(t.View);t.Shell.Controls.Add(t.Status);
+            t.Shell.Controls.Add(t.View);t.Shell.Controls.Add(t.Status);WindowStyle.Header(t.Shell,"目錄樹",AppIcon);
             windowSnap.Attach(t.Shell);
             t.Shell.FormClosing+=(_,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;t.Restore=false;t.Shell.Hide();}};
             t.View.AfterSelect+=(_,e)=>{
@@ -133,7 +138,7 @@ internal sealed partial class MainForm
         parent.Nodes.Clear();
         foreach(var x in entries){
             if(!x.Directory||x.Name is "." or ".."||x.Name.Length==0)continue;
-            if(t.Count>=4096||parent.Level>=127){parent.Nodes.Add(I18n.T("更多目錄請使用檔案列表"));break;}
+            if(t.Count>=4096||parent.Level>=127){parent.Nodes.Add(I18n.T("更多目錄請使用檔案列表")).Tag=new WindowStyle.Caption("更多目錄請使用檔案列表");break;}
             parent.Nodes.Add(FolderNode(x.Name,x.Path));t.Count++;
         }
     }
@@ -143,13 +148,13 @@ internal sealed partial class MainForm
     {
         if(!trees.TryGetValue(local,out var t))return;
         if(!t.Shell.Visible){
-            if(!local&&!Connected){t.View.Nodes.Clear();t.Count=0;t.Status.Text="";}
+            if(!local&&!Connected){t.View.Nodes.Clear();t.Count=0;t.SetStatus("");}
             return;
         }
         string path=local?localDir:remoteDir;
         t.Updating=true;t.View.BeginUpdate();
         try{
-            t.Status.Text=path==""?I18n.T("未連線"):SecurityHardening.Visible(path);
+            if(path=="")t.SetStatus("未連線",true);else t.SetStatus(SecurityHardening.Visible(path));
             // Keep sibling branches when navigating within the visible tree.
             var trail=TreeTrail(path,local).TakeLast(128).ToArray();
             TreeNode? match=null;
@@ -183,7 +188,7 @@ internal sealed partial class MainForm
         if(WorkspaceExiting||node.TreeView!=t.View)return;
         if(busy||manager.Blocked||!t.Local&&!Connected){SyncTree(t.Local);return;}
         try{
-            SetBusy(true);t.Status.Text=I18n.T("處理中");
+            SetBusy(true);t.SetStatus("處理中",true);
             var result=await Task.Run(()=>t.Local?ReadLocalPane(path):ReadCurrent(path));
             if(WorkspaceExiting)return;
             CheckPaneBudget(result.Entries);
@@ -194,10 +199,10 @@ internal sealed partial class MainForm
                 t.Updating=true;
                 try{FillBranch(t,node,result.Entries);node.Expand();}
                 finally{t.Updating=false;}
-                t.Status.Text=SecurityHardening.Visible(t.Local?localDir:remoteDir);
+                t.SetStatus(SecurityHardening.Visible(t.Local?localDir:remoteDir));
             }
         }catch(Exception ex){
-            Log(ex.Message,"error");SyncTree(t.Local);t.Status.Text=SecurityHardening.Visible(ex.Message);
+            Log(ex.Message,"error");SyncTree(t.Local);t.SetStatus(SecurityHardening.Visible(ex.Message));
         }finally{SetBusy(false);}
     }
 }

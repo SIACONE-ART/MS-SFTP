@@ -16,7 +16,7 @@ internal static partial class Program
     static string root = "";
     static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
     static void Reject<T>(Action action) where T:Exception { try { action(); } catch(T) { return; } throw new Exception("Expected " + typeof(T).Name); }
-    static void Test(string name, Action action) { try { action(); passed++; Console.WriteLine("PASS " + name); } catch(Exception e) { failed++; Console.WriteLine("FAIL " + name + ": " + e); } }
+    static void Test(string name, Action action) { Console.WriteLine("RUN  " + name); try { action(); passed++; Console.WriteLine("PASS " + name); } catch(Exception e) { failed++; Console.WriteLine("FAIL " + name + ": " + e); } }
     [STAThread]
     static int Main(string[] args)
     {
@@ -38,6 +38,7 @@ internal static partial class Program
             TransferBudget.Load(root);
             Test("bridge permission matrix",Bridge);
             Test("file search filters, queue states and destinations",SearchQueue);
+            Test("live native translations and literal data",LiveNativeTranslations);
             Test("workspace name, limit, removal and shared host key policy",Workspaces);
             Test("MTSG pairing contract",PairingContract);
             Test("MTSG helper installation layout and diagnostics",MtsgHelperLayout);
@@ -67,6 +68,7 @@ internal static partial class Program
             Test("retry classification and commit boundary",FailurePolicy);
             Test("SFTP control read reconnect and no retry on unsafe failures",ControlReadRecovery);
             Test("persistent download checkpoint and chunk ownership",Resume);
+            Test("resume cleanup respects commit boundary",ResumeCleanup);
             Test("resume after terminated process",ResumeCrash);
             Test("invalid resume header preserves files",ResumeInvalidHeader);
             Test("chunk retries and resumed ownership",ChunkOwnership);
@@ -140,7 +142,14 @@ internal static partial class Program
         string approved=System.Text.Json.JsonSerializer.Serialize(new {state="approved",endpoint=new {url,fingerprint=pin,dataToken=token}});
         LoginProfile Run(string body,CancellationToken ct=default){
             using var client=new System.Net.Http.HttpClient(new PairFixture(body));
-            return new MtsgPairing(Code(url)).Exchange(client,ct).GetAwaiter().GetResult();
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(15));
+            var exchange=new MtsgPairing(Code(url)).Exchange(client,deadline.Token);
+            try{return exchange.WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();}
+            catch(TimeoutException ex){
+                throw new TimeoutException("Pairing fixture stalled. Sync context = "+
+                    (SynchronizationContext.Current?.GetType().Name??"none"),ex);
+            }
         }
         var profile=Run(approved);
         Check(profile.Protocol=="mtsg"&&profile.Host=="example.invalid"&&profile.Port==7443&&profile.Password==token,"pairing login");
@@ -806,6 +815,32 @@ internal static partial class Program
             Check(work.Done&&completed.Count==count,"all missing chunks complete");
         }
     }
+    static void ResumeCleanup()
+    {
+        string dir=Directory.CreateDirectory(Path.Combine(root,"resume-cleanup")).FullName;
+        string destination=Path.Combine(dir,"keep.bin");
+        string unrelated=Path.Combine(dir,".ms-sftp-resume-"+new string('f',64)+".part");
+        File.WriteAllText(unrelated,"untouched");
+        File.WriteAllText(destination,"original");
+        var state=new TransferState(1);
+        string part,journal;
+        using(var current=new DownloadResume(destination,new byte[32],17,8)){
+            part=current.Temp;journal=current.JournalPath;
+            current.Record(0);
+            current.DiscardBeforeCommit(new CommitBoundary(),state);
+        }
+        Check(!File.Exists(part)&&!File.Exists(journal),"owned pair removed");
+        Check(File.ReadAllText(destination)=="original"&&File.ReadAllText(unrelated)=="untouched","other files untouched");
+        var boundary=new CommitBoundary();
+        using(var current=new DownloadResume(destination,new byte[32],17,8)){
+            boundary.Begin(CancellationToken.None);
+            current.DiscardBeforeCommit(boundary,state);
+            Check(current.Data.Length==17,"uncertain commit retains handle");
+        }
+        Check(File.Exists(part)&&File.Exists(journal),"uncertain pair preserved");
+        File.Delete(part);File.Delete(journal);
+    }
+
     static void Resume()
     {
         string destination=Path.Combine(root,"resume.bin");
@@ -993,7 +1028,7 @@ internal static partial class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.9.1.1 已啟動").Contains("1.9.1.1"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.9.2.0 已啟動").Contains("1.9.2.0"),locale); }
         I18n.Set(root,"zh-TW");
     }
     static void SavedProfiles()
@@ -1522,6 +1557,26 @@ internal static partial class Program
         }
         Check(File.ReadAllBytes(ranged).AsSpan().SequenceEqual(server.Payload),"range payload");
         SecurityHardening.RequireInternetZone(ranged);
+        foreach(bool cancel in new[]{true,false}){
+            string target=Path.Combine(root,cancel?"cancel-resume.bin":"reject-resume.bin");
+            using var attempt=HttpDirectDownload.Open(Url("/range"),null,ct);
+            var key=attempt.ResumeIdentity(target,512);
+            string stem=Path.Combine(root,".ms-sftp-resume-"+Convert.ToHexString(key).ToLowerInvariant());
+            var progress=new TransferState(2);
+            if(cancel){
+                using(var prior=new DownloadResume(target,key,attempt.Size,512)){
+                    RandomAccess.Write(prior.Data.SafeFileHandle,server.Payload.AsSpan(0,512),0);
+                    prior.Record(0);
+                }
+                Reject<OperationCanceledException>(()=>attempt.Run(target,512,true,false,null,progress,new CancellationToken(true)));
+                Check(progress.Completed==512,"cancel after acquiring checkpoint");
+            }else{
+                Reject<HttpDirectDownload.Rejected>(()=>attempt.Run(target,512,true,false,new byte[32],progress,ct));
+                Check(progress.Completed==attempt.Size,"failure after all chunks arrived");
+            }
+            Check(!File.Exists(target)&&!File.Exists(stem+".part")&&!File.Exists(stem+".journal"),"resume abort left files");
+            Check(TransferBudget.ReservedBytes==0,"resume abort leaked capacity");
+        }
         string bad=Path.Combine(root,"http-changed.bin");
         using(var job=HttpDirectDownload.Open(Url("/changed"),null,ct))
             Reject<HttpDirectDownload.Rejected>(()=>job.Run(bad,512,false,false,null,new TransferState(2),ct));

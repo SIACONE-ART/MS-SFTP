@@ -85,5 +85,22 @@ internal sealed class DownloadResume : IDisposable
         journal.SetLength(Header);journal.Position=Header;journal.Flush(true);completed.Clear();
     }
     internal void Finish(){try{SafeMove.DeleteSource(journal,CancellationToken.None);}catch(System.ComponentModel.Win32Exception){journal.Dispose();}}
-    public void Dispose(){try{data.Dispose();journal.Dispose();}finally{reservation?.Dispose();}}
+    // Only after all workers stop. The data handle can refer to the final file
+    // once rename begins, even if the caller never receives confirmation.
+    internal void DiscardBeforeCommit(CommitBoundary boundary,TransferState state)
+    {
+        if(boundary.Started)return;
+        try{SafeMove.DeleteSource(data,CancellationToken.None);}
+        catch{
+            // Preserve the matching journal if data cleanup failed.
+            state.Report(I18n.F("續傳暫存已保留：{0}",Temp),TransferEventKind.Cleanup);
+            return;
+        }
+        try{SafeMove.DeleteSource(journal,CancellationToken.None);}
+        catch{state.Report(I18n.T("暫存檔可能仍存在：")+JournalPath,TransferEventKind.Cleanup);}
+    }
+    public void Dispose(){
+        try{data.Dispose();}
+        finally{try{journal.Dispose();}finally{reservation?.Dispose();}}
+    }
 }

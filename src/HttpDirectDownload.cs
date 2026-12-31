@@ -263,7 +263,7 @@ internal sealed class HttpDirectDownload : IDisposable
         }catch(Exception ex){
             state.RecordFailure(ex);
             if(boundary.Uncertain)CommitBoundary.ReportUncertain(state,destination,temp);
-            else if(resume!=null)state.Report(I18n.F("續傳暫存已保留：{0}",temp),TransferEventKind.Cleanup);
+            else if(resume!=null)resume.DiscardBeforeCommit(boundary,state);
             else if(data!=null&&!boundary.Started)try{SafeMove.DeleteSource(data,CancellationToken.None);data=null;}catch{state.Report(I18n.T("暫存檔可能仍存在：")+temp,TransferEventKind.Cleanup);}
             throw;
         }finally{try{if(resume!=null)resume.Dispose();else data?.Dispose();}finally{reservation?.Dispose();}}
